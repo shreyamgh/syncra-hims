@@ -169,6 +169,16 @@ describe('Front office', () => {
     expect(within(visit).getByText('OPB/26-27/000031')).toBeInTheDocument();
   });
 
+  it('switches tabs from the keyboard wherever the focus is', async () => {
+    const user = userEvent.setup();
+    render(<FrontOffice session={RECEPTION} />);
+    (document.activeElement as HTMLElement | null)?.blur();
+    await user.keyboard('{Alt>}2{/Alt}');
+    expect(screen.getByRole('tab', { name: 'OPD queue' })).toHaveAttribute('aria-selected', 'true');
+    await user.keyboard('{Alt>}3{/Alt}');
+    expect(screen.getByRole('tab', { name: 'Admissions & beds' })).toHaveAttribute('aria-selected', 'true');
+  });
+
   it('shows the bed board, moves a patient to a free bed, and admits from the patient card', async () => {
     const user = userEvent.setup();
     render(<FrontOffice session={RECEPTION} />);

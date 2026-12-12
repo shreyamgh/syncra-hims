@@ -160,6 +160,34 @@ class PatientApiIntegrationTest extends IntegrationTestSupport {
     }
 
     @Test
+    void editingARecordRegisteredByAgeKeepsTheDateOfBirthAnEstimate() throws Exception {
+        String firstName = uniqueName("Estimated");
+        Map<String, Object> body = patientBody(firstName, "Rao", "F", null, randomMobile());
+        body.remove("dateOfBirth");
+        body.put("ageYears", 62);
+        JsonNode created = body(postJson("/api/v1/patients?confirmNotDuplicate=true", body, RECEPTION)
+                .andExpect(status().isCreated()));
+        assertThat(created.get("dobEstimated").asBoolean()).isTrue();
+
+        Map<String, Object> edited = patientBody(firstName, "Rao", "F", LocalDate.parse(created.get("dateOfBirth").asText()),
+                created.get("mobile").asText());
+        edited.put("dobEstimated", true);
+        edited.put("relationType", "W/O");
+        edited.put("relationName", "Suresh Rao");
+        perform(put("/api/v1/patients/" + created.get("uhid").asText()).header(HttpHeaders.IF_MATCH, "\"0\"")
+                .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(edited)), RECEPTION)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dobEstimated").value(true))
+                .andExpect(jsonPath("$.ageYears").value(62))
+                .andExpect(jsonPath("$.relationName").value("Suresh Rao"));
+        String fields = jdbc.sql("""
+                SELECT details->>'fields' FROM audit.event_log
+                WHERE entity_type = 'patient' AND entity_id = :uhid AND action = 'UPDATE'
+                """).param("uhid", created.get("uhid").asText()).query(String.class).single();
+        assertThat(fields).contains("relationType", "relationName").doesNotContain("dob");
+    }
+
+    @Test
     void readsAndWritesAreAudited() throws Exception {
         JsonNode created = registerPatient("F", LocalDate.of(1988, 2, 2));
         UUID patientId = UUID.fromString(created.get("id").asText());

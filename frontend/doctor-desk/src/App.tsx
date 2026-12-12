@@ -8,6 +8,7 @@ import { PharmacyDesk } from './components/pharmacy/PharmacyDesk';
 import { ImagingDesk } from './components/ImagingDesk';
 import { LabDesk } from './components/LabDesk';
 import { LoginGate } from './components/LoginGate';
+import { QueueDisplay } from './components/QueueDisplay';
 import { type DeskId, desksFor } from './emr/diagnostics';
 
 const DESK_KEY = 'syncra.desk';
@@ -35,6 +36,8 @@ export function App() {
   }, [session]);
 
   if (!session) return <LoginGate />;
+  // The waiting-area board is its own full-screen page, opened from the front office's OPD queue.
+  if (window.location.pathname === '/queue-display') return <QueueDisplay session={session} />;
   const available = desksFor(session.roles);
   const desk = chosen && available.includes(chosen) ? chosen : available[0];
   const change = (next: DeskId) => {

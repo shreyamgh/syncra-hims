@@ -1,6 +1,6 @@
 // Front office: registration, OPD tokens, admissions (bed board) and billing.
 import { api } from './http';
-import type { Gender, Priority, Visit } from './types';
+import type { Gender, Priority, Queue, Visit } from './types';
 
 // ---------------------------------------------------------------- patients
 
@@ -23,6 +23,7 @@ export interface Address {
   pincode?: string;
 }
 
+/** What registration and demographic edits send. An edit replaces the whole record, so it sends every field back. */
 export interface PatientDetails {
   title?: string;
   firstName: string;
@@ -30,16 +31,21 @@ export interface PatientDetails {
   lastName?: string;
   gender: Gender;
   dateOfBirth?: string;
+  /** The date of birth sent back is the stored estimate (kept as an estimate). */
+  dobEstimated?: boolean;
   ageYears?: number;
   bloodGroup?: string;
+  maritalStatus?: string;
   relationType?: string;
   relationName?: string;
   mobile?: string;
+  alternateMobile?: string;
   email?: string;
   address?: Address;
   abhaNumber?: string;
   abhaAddress?: string;
   emergencyContact?: { name?: string; mobile?: string };
+  confidential?: boolean;
 }
 
 export interface Patient extends PatientDetails {
@@ -50,10 +56,14 @@ export interface Patient extends PatientDetails {
   abhaVerified: boolean;
   deceased: boolean;
   registeredAt: string;
+  /** The record's version: its ETag, sent back in If-Match to edit it. */
   version: number;
 }
 
-export type VisitType = 'NEW' | 'FOLLOW_UP' | 'REFERRAL' | 'EMERGENCY';
+export type VisitType = 'NEW' | 'FOLLOW_UP' | 'EMERGENCY' | 'REFERRAL';
+
+/** What the desk can do to a token (consultation start and finish belong to the doctor). */
+export type QueueAction = 'call' | 'hold' | 'requeue' | 'no-show' | 'cancel';
 
 export interface Doctor {
   id: string;
@@ -147,6 +157,9 @@ export interface AdmitRequest {
 
 export type PaymentMode = 'CASH' | 'CARD' | 'UPI' | 'NET_BANKING' | 'CHEQUE' | 'DEMAND_DRAFT' | 'INSURANCE' | 'GOVT_SCHEME' | 'CORPORATE_CREDIT';
 
+/** Modes taken at the counters. */
+export const PAYMENT_MODES: PaymentMode[] = ['CASH', 'UPI', 'CARD', 'NET_BANKING', 'CHEQUE'];
+
 export interface PaymentInput {
   mode: PaymentMode;
   amount: number;
@@ -236,10 +249,17 @@ export const frontOffice = {
   patient: (uhid: string) => api<Patient>(`/api/v1/patients/${enc(uhid)}`),
   register: (details: PatientDetails, confirmNotDuplicate = false) =>
     api<Patient>(`/api/v1/patients${confirmNotDuplicate ? '?confirmNotDuplicate=true' : ''}`, { method: 'POST', body: details }),
+  /** Replaces the demographics if nobody changed the record since `patient` was read (412 STALE_VERSION otherwise). */
+  updatePatient: (patient: Patient, details: PatientDetails) =>
+    api<Patient>(`/api/v1/patients/${enc(patient.uhid)}`, { method: 'PUT', body: details, headers: { 'If-Match': `"${patient.version}"` } }),
 
   doctors: (departmentCode: string) => api<Doctor[]>(`/api/v1/opd/departments/${enc(departmentCode)}/doctors`),
   newVisit: (visit: { uhid: string; departmentCode: string; doctorId?: string; visitType: VisitType; priority?: Priority; referredBy?: string; medicoLegal?: boolean }) =>
     api<Visit>('/api/v1/opd/visits', { method: 'POST', body: visit }),
+  queue: (departmentCode: string, signal?: AbortSignal) =>
+    api<Queue>(`/api/v1/opd/queue?department=${enc(departmentCode)}`, { signal }),
+  callNext: (departmentCode: string) => api<Visit>(`/api/v1/opd/queue/${enc(departmentCode)}/call-next`, { method: 'POST' }),
+  queueAction: (visitId: string, action: QueueAction) => api<Visit>(`/api/v1/opd/visits/${enc(visitId)}/${action}`, { method: 'POST' }),
 
   wards: () => api<WardCensus[]>('/api/v1/ipd/wards'),
   board: () => api<BoardEntry[]>('/api/v1/ipd/beds'),

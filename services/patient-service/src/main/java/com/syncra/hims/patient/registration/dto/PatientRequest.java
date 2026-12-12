@@ -21,6 +21,8 @@ import java.util.Locale;
 /**
  * Registration / demographic update payload. The date of birth may be given
  * exactly, or estimated from an age ({@code ageYears}, optional {@code ageMonths}).
+ * An update that sends back a stored estimated date marks it {@code dobEstimated}, so editing
+ * other details does not turn the estimate into a known date of birth.
  * {@code registrationSource} is only used when registering.
  */
 public record PatientRequest(
@@ -32,6 +34,7 @@ public record PatientRequest(
         @PastOrPresent LocalDate dateOfBirth,
         @Min(0) @Max(125) Integer ageYears,
         @Min(0) @Max(11) Integer ageMonths,
+        Boolean dobEstimated,
         @Pattern(regexp = "^(A|B|AB|O)[+-]$") String bloodGroup,
         MaritalStatus maritalStatus,
         @Pattern(regexp = "^(S/O|D/O|W/O|H/O|M/O|F/O|C/O)$") String relationType,
@@ -82,7 +85,8 @@ public record PatientRequest(
     /** Normalises input (trims, blank to null) and resolves an estimated date of birth. */
     public Demographics toDemographics(LocalDate today) {
         LocalDate dob = dateOfBirth;
-        boolean estimated = false;
+        // An edit sends back the stored (estimated) date with dobEstimated, so it stays an estimate.
+        boolean estimated = dob != null && Boolean.TRUE.equals(dobEstimated);
         if (dob == null && ageYears != null) {
             dob = today.minusYears(ageYears).minusMonths(ageMonths == null ? 0 : ageMonths);
             estimated = true;

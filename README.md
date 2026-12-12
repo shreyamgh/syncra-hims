@@ -494,11 +494,37 @@ Staff sign in with a username and password on the web app; the IAM Service
 
 ## Front office
 
-Receptionists and billing clerks get the **Front office** desk:
+Receptionists, billing clerks and administrators get the **Front office** desk
+(keyboard-first: Alt+1..4 switch tabs, ↑/↓ and Enter pick a search result, Alt+R registers,
+Alt+E edits the open patient, Ctrl+Enter issues the token):
 
-- **Patients & OPD**: search by name, UHID or mobile; register with a duplicate check
-  (similar patients are shown and the receptionist confirms a different person); issue
-  an OPD token; issue the OPD slip and take payment (cash, UPI, card, net banking, cheque).
+- **Patients & OPD**
+  - Search by UHID (`SYNC-YYYYMMDD-XXXX`), mobile, ABHA number or address, or a fuzzy name;
+    the desk shows which one it is matching.
+  - Register with a duplicate check: possible matches are shown side by side with what is
+    being entered (agreeing fields green, differing amber, full details on request). The
+    receptionist uses the existing record or registers a different person
+    (`?confirmNotDuplicate=true`).
+  - Edit demographics with the record's ETag in `If-Match`. If someone else saved first, the
+    desk says so and reloads their version. Fields the form doesn't show (blood group, email,
+    emergency contact, the ABHA and its verification) are sent back unchanged, and an
+    estimated date of birth stays an estimate (`dobEstimated`).
+  - **ABHA (Milestone 1)**: verify an ABHA by OTP and attach it to the patient; create one
+    with Aadhaar (patient consent read out and ticked; the number is typed into a masked
+    field, cleared the moment it is sent, and only ever shown as `XXXX-XXXX-1234`); add an
+    ABHA address; print the ABHA card. A verified ABHA can also start a registration.
+  - **Scan & Share**: today's profiles shared from patients' ABHA apps. Register from the
+    profile, or open the patient already on file; either way the ABHA is attached as verified.
+  - Issue an OPD token: department, doctor, visit type (new, follow-up, emergency, referral)
+    and priority (automatic from age, 60+ and under 5, and emergencies, shown before issuing);
+    then the OPD slip and payment (cash, UPI, card, net banking, cheque).
+- **OPD queue**: the day's tokens per department in calling order, refreshed every 15 s. Call
+  next (Alt+N), call, hold, back to queue, no-show and cancel (the last two after
+  confirming), by button or key (C, H, R, N, X). Billing clerks see it read-only.
+- **Waiting-area display** (`/queue-display?department=GMED`, opened from the OPD queue): a
+  full-screen, high-contrast board of the tokens being called and those waiting, refreshed
+  every 10 s. It shows token numbers, the doctor and a star for priority, never names, UHIDs,
+  ages or the reason for priority. Sign it in with a front-office or nursing account.
 - **Admissions & beds**: the 50-bed board by ward (available, occupied, reserved,
   cleaning, maintenance); admit a patient to a free bed; move a patient between beds.
 - **Billing**: interim IPD bills with charges added from the tariff, advances, final
@@ -739,13 +765,13 @@ the `hiStatus` values an HIU reports (`OK` / `ERRORED` here).
 ```bash
 make test           # all of the below except test-db (about 15 minutes)
 make test-gateway   # 17 tests: auth, audience/expiry/signature, CB fallback, CORS, request id, dictation roles, routes, sign-in, PACS viewer cookie, ABDM callbacks and data push
-make test-patient   # 59 tests: domain rules, lab range flagging + API/EMR tests (diagnoses, notes, orders, server-side result flags, critical-result call log, vaccinations, PACS index, CDSS at signing) against a real Postgres 16
+make test-patient   # 60 tests: domain rules, lab range flagging + API/EMR tests (registration and ETag edits, diagnoses, notes, orders, server-side result flags, critical-result call log, vaccinations, PACS index, CDSS at signing) against a real Postgres 16
 make test-iam       # 6 tests: password rules, sign-in, lockout, refresh rotation and reuse, administration
 make test-pharmacy  # 5 tests: goods receipt rules, FEFO requisition and dispensing, never expired stock, Schedule X, write-off, H1 register
 make test-billing   # 15 tests: bed-day census, rounding, amount in words; OPD/IPD/payment/print API tests; pharmacy GST invoice at MRP
 make test-abdm      # 61 tests: Fidelius vs reference vectors, FHIR validation of all eight record types, coded lab values, ABHA OTP and Aadhaar enrolment, Scan & Share, HIP- and patient-initiated linking, consent, encrypted transfer, HIU consent and data push, callback auth
 make test-ai        # 66 tests: extraction (incl. diagnoses, ICD-10), CDSS rules, pause segmentation, dictation protocol, health
-make test-web       # 70 tests: Doctor Desk flows, orders/notes/allergies/vaccinations, records from other hospitals, lab and imaging desks, critical calls, front office, administration, pharmacy, sign-in; + production build
+make test-web       # 100 tests: Doctor Desk flows, orders/notes/allergies/vaccinations, records from other hospitals, lab and imaging desks, critical calls, front office (search, duplicates side by side, ETag edits, ABHA OTP and Aadhaar enrolment, Scan & Share, OPD queue), waiting-area display, administration, pharmacy, sign-in; + production build
 make test-db        # 49 schema checks as the app role (postgres must be running; rolled back)
 ```
 

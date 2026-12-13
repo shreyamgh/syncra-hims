@@ -58,6 +58,7 @@ import org.hl7.fhir.r4.model.Meta;
 import org.hl7.fhir.r4.model.Money;
 import org.hl7.fhir.r4.model.Observation;
 import org.hl7.fhir.r4.model.Period;
+import org.hl7.fhir.r4.model.Procedure;
 import org.hl7.fhir.r4.model.Quantity;
 import org.hl7.fhir.r4.model.Reference;
 import org.hl7.fhir.r4.model.ServiceRequest;
@@ -217,11 +218,106 @@ public class HealthRecordBuilder {
         section(c, "Allergies", "722446000", "Allergy record", allergies(c, record));
         section(c, "Investigations", "721981007", "Diagnostic studies report",
                 diagnosticReports(c, record, record.reports()));
-        section(c, "Medications", "1003606003", "Medication history section", medications(c, record));
-        section(c, "Care plan", "734163000", "Care plan", followUp(c, record));
+        // A summary written in the builder carries its procedures, discharge medicines and follow-up;
+        // a free-text one falls back to the stay's prescriptions and advice.
+        Optional<Note> structured = summaries.stream().filter(n -> n.summary() != null).reduce((a, b) -> b);
+        if (structured.isPresent()) {
+            section(c, "Procedures", "1003640003", "History of past procedure section",
+                    summaryProcedures(c, structured.get()));
+            section(c, "Medications", "1003606003", "Medication history section",
+                    dischargeMedications(c, structured.get()));
+            section(c, "Care plan", "734163000", "Care plan", dischargePlan(c, structured.get()));
+        } else {
+            section(c, "Medications", "1003606003", "Medication history section", medications(c, record));
+            section(c, "Care plan", "734163000", "Care plan", followUp(c, record));
+        }
         section(c, "Document reference", "373942005", "Discharge summary",
                 documents(c, summaries, "373942005", "Discharge summary"));
         return c.doc.bundle();
+    }
+
+    private static List<Reference> summaryProcedures(Context c, Note note) {
+        List<Reference> refs = new ArrayList<>();
+        int n = 0;
+        for (EncounterRecord.SummaryProcedure p : note.summary().procedures()) {
+            Procedure procedure = new Procedure();
+            procedure.setId(c.doc.id(note.id(), "procedure-" + n++));
+            procedure.setMeta(new Meta().addProfile(Codes.NRCES + "Procedure"));
+            procedure.setStatus(Procedure.ProcedureStatus.COMPLETED);
+            procedure.setCode(new CodeableConcept().setText(p.name()));
+            procedure.setSubject(c.patient());
+            procedure.setEncounter(c.encounter());
+            if (p.performedOn() != null) {
+                procedure.setPerformed(new DateTimeType(p.performedOn().toString()));
+            }
+            c.record().practitioner(note.authorId()).map(c.doc::practitioner).ifPresent(procedure::setAsserter);
+            if (p.notes() != null) {
+                procedure.addNote(new Annotation().setText(p.notes()));
+            }
+            refs.add(c.doc.add(procedure));
+        }
+        return refs;
+    }
+
+    /** The medicines to take home, as written in the signed summary. */
+    private static List<Reference> dischargeMedications(Context c, Note note) {
+        List<Reference> reasons = c.record().diagnoses().stream().filter(Diagnosis::primary)
+                .map(d -> c.diagnoses().get(d.id())).toList();
+        Reference requester = c.record().practitioner(note.authorId()).map(c.doc::practitioner).orElse(null);
+        List<Reference> refs = new ArrayList<>();
+        int line = 1;
+        for (EncounterRecord.SummaryMedication m : note.summary().dischargeMedications()) {
+            UUID id = UUID.fromString(c.doc.id(note.id(), "medication-" + line));
+            MedicationRequest request = new MedicationRequest();
+            request.setId(id.toString());
+            request.setMeta(new Meta().addProfile(Codes.NRCES + "MedicationRequest"));
+            request.setStatus(MedicationRequest.MedicationRequestStatus.ACTIVE);
+            request.setIntent(MedicationRequest.MedicationRequestIntent.ORDER);
+            request.setMedication(new CodeableConcept().setText(m.drugText()));
+            request.setSubject(c.patient());
+            request.setEncounter(c.encounter());
+            request.setAuthoredOnElement(c.doc.dateTime(note.signedAt()));
+            if (requester != null) {
+                request.setRequester(requester);
+            }
+            reasons.forEach(request::addReasonReference);
+            request.addDosageInstruction(dosage(new PrescriptionItem(id, line++, m.drugText(), m.dose(), m.route(),
+                    m.frequency(), null, m.durationDays(), null, m.instructions())));
+            refs.add(c.doc.add(request));
+        }
+        return refs;
+    }
+
+    /** Discharge advice and the review visit from the signed summary. */
+    private static List<Reference> dischargePlan(Context c, Note note) {
+        EncounterRecord.DischargeSections s = note.summary();
+        List<Reference> refs = new ArrayList<>();
+        if (s.followUpAdvice() != null && !s.followUpAdvice().isBlank()) {
+            CarePlan plan = new CarePlan();
+            plan.setId(c.doc.id(note.id(), "advice"));
+            plan.setMeta(new Meta().addProfile(Codes.NRCES + "CarePlan"));
+            plan.setStatus(CarePlan.CarePlanStatus.ACTIVE);
+            plan.setIntent(CarePlan.CarePlanIntent.PLAN);
+            plan.setTitle("Discharge advice");
+            plan.setDescription(s.followUpAdvice());
+            plan.setSubject(c.patient());
+            plan.setEncounter(c.encounter());
+            plan.setCreatedElement(c.doc.dateTime(note.signedAt()));
+            c.record().practitioner(note.authorId()).map(c.doc::practitioner).ifPresent(plan::setAuthor);
+            refs.add(c.doc.add(plan));
+        }
+        if (s.followUpDate() != null) {
+            Appointment appointment = new Appointment();
+            appointment.setId(c.doc.id(note.id(), "follow-up"));
+            appointment.setMeta(new Meta().addProfile(Codes.NRCES + "Appointment"));
+            appointment.setStatus(Appointment.AppointmentStatus.PROPOSED);
+            appointment.setDescription("Follow-up visit — " + c.record().encounter().departmentName());
+            appointment.addRequestedPeriod(new Period().setStartElement(new DateTimeType(s.followUpDate().toString())));
+            appointment.addParticipant().setActor(c.patient()).setStatus(Appointment.ParticipationStatus.NEEDSACTION);
+            appointment.setCreatedElement(c.doc.dateTime(note.signedAt()));
+            refs.add(c.doc.add(appointment));
+        }
+        return refs;
     }
 
     private Bundle diagnosticReport(EncounterRecord record) {

@@ -9,6 +9,7 @@ import { ImagingDesk } from './components/ImagingDesk';
 import { LabDesk } from './components/LabDesk';
 import { LoginGate } from './components/LoginGate';
 import { QueueDisplay } from './components/QueueDisplay';
+import { WardDesk } from './components/ward/WardDesk';
 import { type DeskId, desksFor } from './emr/diagnostics';
 
 const DESK_KEY = 'syncra.desk';
@@ -55,6 +56,8 @@ export function App() {
       return <ImagingDesk session={session} onDeskChange={change} />;
     case 'doctor':
       return <DoctorDesk session={session} onDeskChange={change} />;
+    case 'ward':
+      return <WardDesk session={session} onDeskChange={change} />;
     case 'front':
       return <FrontOffice session={session} onDeskChange={change} />;
     case 'pharmacy':

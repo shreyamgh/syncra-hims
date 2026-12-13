@@ -141,7 +141,40 @@ public record EncounterRecord(
         }
     }
 
-    public record Note(UUID id, String noteType, String content, UUID authorId, Instant signedAt) {
+    /** {@code summary}: the structured discharge summary when the note was written in the builder, else null. */
+    public record Note(UUID id, String noteType, String content, UUID authorId, Instant signedAt,
+                       DischargeSections summary) {
+
+        public Note(UUID id, String noteType, String content, UUID authorId, Instant signedAt) {
+            this(id, noteType, content, authorId, signedAt, null);
+        }
+    }
+
+    /** The structured discharge summary ({@code clinical.clinical_note.sections}). */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record DischargeSections(List<SummaryDiagnosis> finalDiagnoses, String hospitalCourse,
+                                    List<SummaryProcedure> procedures, String conditionAtDischarge,
+                                    List<SummaryMedication> dischargeMedications, String followUpAdvice,
+                                    LocalDate followUpDate) {
+
+        public DischargeSections {
+            finalDiagnoses = finalDiagnoses == null ? List.of() : List.copyOf(finalDiagnoses);
+            procedures = procedures == null ? List.of() : List.copyOf(procedures);
+            dischargeMedications = dischargeMedications == null ? List.of() : List.copyOf(dischargeMedications);
+        }
+    }
+
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record SummaryDiagnosis(String description, String icd10Code, boolean primary) {
+    }
+
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record SummaryProcedure(String name, LocalDate performedOn, String notes) {
+    }
+
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record SummaryMedication(String drugText, String dose, String route, String frequency, Integer durationDays,
+                                    String instructions) {
     }
 
     /**

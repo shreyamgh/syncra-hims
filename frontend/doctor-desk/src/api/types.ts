@@ -146,6 +146,8 @@ export interface NoteRecord {
   /** Optimistic-lock version, sent as If-Match when a draft is edited. */
   version: number;
   createdAt: string;
+  /** A discharge summary written in the structured builder (edited and signed only there). */
+  structured?: boolean;
 }
 
 // ---- Investigation orders (CPOE)

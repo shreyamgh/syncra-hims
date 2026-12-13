@@ -370,7 +370,7 @@ public class ClinicalRecordRepository {
 
     private List<Note> notes(UUID encounterId) {
         return jdbc.sql("""
-                SELECT id, note_type, content, author_id, signed_at
+                SELECT id, note_type, content, author_id, signed_at, sections::text AS sections
                 FROM clinical.clinical_note
                 WHERE encounter_id = :id AND signed_at IS NOT NULL AND NOT is_entered_in_error
                   AND NOT EXISTS (SELECT 1 FROM clinical.clinical_note a
@@ -380,8 +380,25 @@ public class ClinicalRecordRepository {
                 """)
                 .param("id", encounterId)
                 .query((rs, n) -> new Note(rs.getObject("id", UUID.class), rs.getString("note_type"),
-                        rs.getString("content"), rs.getObject("author_id", UUID.class), instant(rs, "signed_at")))
+                        rs.getString("content"), rs.getObject("author_id", UUID.class), instant(rs, "signed_at"),
+                        sections(rs.getString("sections"))))
                 .list();
+    }
+
+    private static final com.fasterxml.jackson.databind.ObjectMapper SECTIONS_JSON =
+            new com.fasterxml.jackson.databind.ObjectMapper()
+                    .registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule());
+
+    /** Reads a structured discharge summary; an unreadable one falls back to the note's text. */
+    static EncounterRecord.DischargeSections sections(String json) {
+        if (json == null) {
+            return null;
+        }
+        try {
+            return SECTIONS_JSON.readValue(json, EncounterRecord.DischargeSections.class);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            return null;
+        }
     }
 
     private Map<UUID, Practitioner> practitioners(Collection<UUID> ids) {

@@ -5,11 +5,13 @@ import type { Session } from '../../auth/session';
 import type { DeskId } from '../../emr/diagnostics';
 import { DeskHeader, type Notice } from '../DeskHeader';
 import { PAYMENT_MODES } from '../front/PatientsPanel';
+import { IndentsPanel } from '../ward/IndentsPanel';
 import { Badge, label, when } from '../ui';
 
-type Tab = 'counter' | 'stock' | 'receive' | 'requisitions' | 'register';
+type Tab = 'counter' | 'indents' | 'stock' | 'receive' | 'requisitions' | 'register';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'counter', label: 'Counter' },
+  { id: 'indents', label: 'Ward indents' },
   { id: 'stock', label: 'Stock & alerts' },
   { id: 'receive', label: 'Receive goods' },
   { id: 'requisitions', label: 'Requisitions' },
@@ -24,7 +26,10 @@ function ScheduleBadge({ schedule }: { schedule?: string }) {
   return <Badge tone={schedule === 'H1' || schedule === 'X' ? 'red' : 'amber'} title={`Schedule ${schedule}`}>Sch {schedule}</Badge>;
 }
 
-/** The pharmacy: dispense at the counter, keep stock by batch and expiry, receive goods, requisition, H1 register. */
+/**
+ * The pharmacy: dispense at the counter, issue ward indents, keep stock by batch and expiry,
+ * receive goods, requisition, H1 register.
+ */
 export function PharmacyDesk({ session, onDeskChange }: { session: Session; onDeskChange?(desk: DeskId): void }) {
   const [tab, setTab] = useState<Tab>('counter');
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -50,6 +55,11 @@ export function PharmacyDesk({ session, onDeskChange }: { session: Session; onDe
       </nav>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {tab === 'counter' && <Counter drugs={drugs} onError={report} onDone={(t) => { done(t); void loadDrugs(); }} />}
+        {tab === 'indents' && (
+          <div className="flex h-full">
+            <IndentsPanel mode="pharmacy" canRaise={false} canCancel canIssue onError={report} onDone={(t) => { done(t); void loadDrugs(); }} />
+          </div>
+        )}
         {tab === 'stock' && <Stock drugs={drugs} onError={report} onDone={(t) => { done(t); void loadDrugs(); }} />}
         {tab === 'receive' && <Receive drugs={drugs} onError={report} onDone={(t) => { done(t); void loadDrugs(); }} />}
         {tab === 'requisitions' && <Requisitions drugs={drugs} onError={report} onDone={(t) => { done(t); void loadDrugs(); }} />}

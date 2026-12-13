@@ -38,6 +38,15 @@ describe('notes', () => {
     expect(original!.amendedBy?.id).toBe('amendment');
   });
 
+  it('leaves a structured discharge summary to the admission builder', () => {
+    const [draft, signed] = noteViews([
+      note('summary-draft', 9, { noteType: 'DISCHARGE_SUMMARY', signedAt: undefined, structured: true }),
+      note('summary', 1, { noteType: 'DISCHARGE_SUMMARY', structured: true }),
+    ], ME);
+    expect(draft).toMatchObject({ state: 'DRAFT', canEdit: false, canSign: false });
+    expect(signed).toMatchObject({ state: 'SIGNED', canAmend: false, canMarkInError: true });
+  });
+
   it("gives no actions on someone else's note, and an amendment in error does not replace the original", () => {
     const views = noteViews([
       note('theirs', 1, { authorId: 'staff-other', author: 'Sr Mary' }),

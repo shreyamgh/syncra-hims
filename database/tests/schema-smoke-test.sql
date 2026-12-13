@@ -48,6 +48,15 @@ DECLARE
     v_count    integer;
     v_amount   numeric;
     v_text     text;
+    v_rx_ip    uuid;
+    v_item     uuid;
+    v_mar      uuid;
+    v_store    uuid;
+    v_drug     uuid;
+    v_ward_gm  uuid;
+    v_ward_gf  uuid;
+    v_bed_gf   uuid;
+    v_indent   pharmacy.ward_indent%ROWTYPE;
 BEGIN
     ---------------------------------------------------------------- reference data
     SELECT count(*) INTO v_count FROM ipd.bed WHERE is_active;
@@ -158,9 +167,15 @@ BEGIN
     END;
 
     ---------------------------------------------------------------- IPD / beds
-    SELECT id INTO v_bed_gm1 FROM ipd.bed WHERE bed_code = 'GMW-01';
-    SELECT id INTO v_bed_gm2 FROM ipd.bed WHERE bed_code = 'GMW-02';
-    SELECT id INTO v_bed_pvt1 FROM ipd.bed WHERE bed_code = 'PVT-01';
+    -- Free beds of each kind (a development database may already have patients in some)
+    SELECT b.id INTO v_bed_gm1 FROM ipd.bed AS b JOIN ipd.ward AS w ON w.id = b.ward_id
+    WHERE w.code = 'GMW' AND b.status = 'AVAILABLE' AND b.is_active ORDER BY b.bed_code LIMIT 1;
+    SELECT b.id INTO v_bed_gm2 FROM ipd.bed AS b JOIN ipd.ward AS w ON w.id = b.ward_id
+    WHERE w.code = 'GMW' AND b.status = 'AVAILABLE' AND b.is_active AND b.id <> v_bed_gm1 ORDER BY b.bed_code LIMIT 1;
+    SELECT b.id INTO v_bed_pvt1 FROM ipd.bed AS b JOIN ipd.ward AS w ON w.id = b.ward_id
+    WHERE w.code = 'PVT' AND b.status = 'AVAILABLE' AND b.is_active ORDER BY b.bed_code LIMIT 1;
+    ASSERT v_bed_gm1 IS NOT NULL AND v_bed_gm2 IS NOT NULL AND v_bed_pvt1 IS NOT NULL,
+        'needs two free male-ward beds and a free private room';
 
     INSERT INTO clinical.encounter (patient_id, encounter_type, department_id, attending_doctor_id)
     VALUES (v_p1.id, 'IPD', v_gmed, v_doctor) RETURNING id INTO v_e3;
@@ -176,7 +191,7 @@ BEGIN
     ASSERT v_text = 'OCCUPIED', 'bed not marked occupied';
     SELECT bed_category INTO v_text FROM ipd.bed_assignment WHERE id = v_ba1;
     ASSERT v_text = 'GENERAL', 'bed category not captured';
-    RAISE NOTICE 'PASS  admission % placed in GMW-01 (bed now OCCUPIED)', v_a1.admission_number;
+    RAISE NOTICE 'PASS  admission % placed in a male-ward bed (now OCCUPIED)', v_a1.admission_number;
 
     INSERT INTO clinical.encounter (patient_id, encounter_type, department_id)
     VALUES (v_p2.id, 'IPD', v_gmed) RETURNING id INTO v_e4;
@@ -210,16 +225,16 @@ BEGIN
         RAISE NOTICE 'PASS  discharge blocked until the bed is released';
     END;
 
-    -- Transfer GMW-01 -> PVT-01 at the same instant
+    -- Transfer from the male ward to a private room at the same instant
     UPDATE ipd.bed_assignment SET released_at = v_transfer, released_by = 'smoke' WHERE id = v_ba1;
     INSERT INTO ipd.bed_assignment (admission_id, bed_id, assigned_at, reason)
     VALUES (v_a1.id, v_bed_pvt1, v_transfer, 'TRANSFER') RETURNING id INTO v_ba2;
     SELECT status INTO v_text FROM ipd.bed WHERE id = v_bed_gm1;
     ASSERT v_text = 'CLEANING', 'released bed not sent to CLEANING';
-    RAISE NOTICE 'PASS  transfer to PVT-01; GMW-01 moved to CLEANING';
+    RAISE NOTICE 'PASS  transfer to a private room; the ward bed moved to CLEANING';
 
     BEGIN
-        -- A back-dated stay overlapping the open PVT-01 assignment (bypasses the status check)
+        -- A back-dated stay overlapping the open private-room assignment (bypasses the status check)
         INSERT INTO ipd.bed_assignment (admission_id, bed_id, assigned_at, released_at)
         VALUES (v_a2, v_bed_pvt1, now() - interval '12 hours', now() - interval '6 hours');
         RAISE EXCEPTION 'FAIL: overlapping occupancy accepted';
@@ -386,6 +401,217 @@ BEGIN
         RAISE NOTICE 'PASS  issued prescriptions are locked';
     END;
     UPDATE clinical.prescription SET status = 'CANCELLED', cancelled_reason = 'smoke test' WHERE id = v_rx;
+
+    ---------------------------------------------------------------- discharge summary
+    BEGIN
+        INSERT INTO clinical.clinical_note (encounter_id, note_type, content, author_id, sections)
+        VALUES (v_e1, 'PROGRESS', 'Better today', v_doctor, '{"hospitalCourse": "Better"}');
+        RAISE EXCEPTION 'FAIL: structured sections accepted on a progress note';
+    EXCEPTION WHEN check_violation THEN
+        RAISE NOTICE 'PASS  structured sections belong to discharge summaries only';
+    END;
+    INSERT INTO clinical.clinical_note (encounter_id, note_type, content, author_id, sections)
+    VALUES (v_e3, 'DISCHARGE_SUMMARY', 'Discharge summary', v_doctor,
+            '{"finalDiagnoses": [{"description": "Community-acquired pneumonia", "icd10Code": "J18.9"}],
+              "hospitalCourse": "Improved on IV antibiotics"}')
+    RETURNING id INTO v_note;
+    UPDATE clinical.clinical_note SET sections = sections || '{"followUp": "Review in 7 days"}' WHERE id = v_note;
+    UPDATE clinical.clinical_note SET signed_at = now() WHERE id = v_note;
+    BEGIN
+        UPDATE clinical.clinical_note SET sections = '{"hospitalCourse": "Rewritten"}' WHERE id = v_note;
+        RAISE EXCEPTION 'FAIL: signed discharge summary rewritten';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        RAISE NOTICE 'PASS  a signed discharge summary, sections included, is immutable';
+    END;
+
+    ---------------------------------------------------------------- medication administration (MAR)
+    INSERT INTO clinical.prescription (encounter_id, patient_id, prescribed_by)
+    VALUES (v_e4, v_p2.id, v_doctor) RETURNING id INTO v_rx_ip;
+    INSERT INTO clinical.prescription_item (prescription_id, line_no, drug_text, dose, route, frequency, duration_days)
+    VALUES (v_rx_ip, 1, 'Ceftriaxone 1 g injection', '1 g', 'IV', 'BD', 5) RETURNING id INTO v_item;
+    BEGIN
+        INSERT INTO clinical.medication_administration
+            (prescription_item_id, encounter_id, patient_id, status, administered_at, administered_by, recorded_by)
+        VALUES (v_item, v_e4, v_p2.id, 'GIVEN', now(), v_doctor, 'smoke');
+        RAISE EXCEPTION 'FAIL: dose charted against a draft prescription';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        RAISE NOTICE 'PASS  doses are charted only against issued prescriptions';
+    END;
+    UPDATE clinical.prescription SET status = 'ISSUED', issued_at = now() WHERE id = v_rx_ip;
+    INSERT INTO clinical.medication_administration
+        (prescription_item_id, encounter_id, patient_id, status, administered_at, dose_given, route,
+         administered_by, recorded_by)
+    VALUES (v_item, v_e4, v_p2.id, 'GIVEN', now() - interval '1 hour', '1 g', 'IV', v_doctor, 'smoke')
+    RETURNING id INTO v_mar;
+    BEGIN
+        INSERT INTO clinical.medication_administration
+            (prescription_item_id, encounter_id, patient_id, status, administered_at, administered_by, recorded_by)
+        VALUES (v_item, v_e4, v_p2.id, 'HELD', now(), v_doctor, 'smoke');
+        RAISE EXCEPTION 'FAIL: dose held without a reason';
+    EXCEPTION WHEN check_violation THEN
+        RAISE NOTICE 'PASS  a dose not given needs a reason';
+    END;
+    BEGIN
+        INSERT INTO clinical.medication_administration
+            (prescription_item_id, encounter_id, patient_id, status, administered_at, administered_by, recorded_by)
+        VALUES (v_item, v_e4, v_p2.id, 'GIVEN', now() + interval '1 day', v_doctor, 'smoke');
+        RAISE EXCEPTION 'FAIL: dose charted ahead of time';
+    EXCEPTION WHEN check_violation THEN
+        RAISE NOTICE 'PASS  doses cannot be charted ahead of time';
+    END;
+    BEGIN
+        UPDATE clinical.medication_administration SET dose_given = '2 g' WHERE id = v_mar;
+        RAISE EXCEPTION 'FAIL: charted dose edited';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        NULL;
+    END;
+    BEGIN
+        UPDATE clinical.medication_administration SET is_entered_in_error = true WHERE id = v_mar;
+        RAISE EXCEPTION 'FAIL: dose marked in error without a reason';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    UPDATE clinical.medication_administration
+    SET is_entered_in_error = true, error_reason = 'Charted on the wrong line', marked_in_error_by = 'smoke'
+    WHERE id = v_mar;
+    BEGIN
+        DELETE FROM clinical.medication_administration WHERE id = v_mar;
+        RAISE EXCEPTION 'FAIL: charted dose deleted';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        NULL;
+    END;
+    SELECT count(*) INTO v_count FROM audit.event_log
+    WHERE entity_type = 'medication_administration' AND entity_id = v_mar::text AND patient_id = v_p2.id;
+    ASSERT v_count = 2, format('expected 2 audit rows for the charted dose, found %s', v_count);
+    RAISE NOTICE 'PASS  charted doses are immutable, corrected only as entered in error, and audited';
+
+    INSERT INTO clinical.prescription (encounter_id, patient_id, prescribed_by, status, issued_at)
+    VALUES (v_e1, v_p1.id, v_doctor, 'DRAFT', NULL) RETURNING id INTO v_tmp;
+    INSERT INTO clinical.prescription_item (prescription_id, line_no, drug_text) VALUES (v_tmp, 1, 'Paracetamol 500 mg')
+    RETURNING id INTO v_item;
+    UPDATE clinical.prescription SET status = 'ISSUED', issued_at = now() WHERE id = v_tmp;
+    BEGIN
+        INSERT INTO clinical.medication_administration
+            (prescription_item_id, encounter_id, patient_id, status, administered_at, administered_by, recorded_by)
+        VALUES (v_item, v_e1, v_p1.id, 'GIVEN', now(), v_doctor, 'smoke');
+        RAISE EXCEPTION 'FAIL: OPD prescription charted on the MAR';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    INSERT INTO clinical.prescription (encounter_id, patient_id, prescribed_by) VALUES (v_e3, v_p1.id, v_doctor)
+    RETURNING id INTO v_tmp;
+    INSERT INTO clinical.prescription_item (prescription_id, line_no, drug_text) VALUES (v_tmp, 1, 'Paracetamol 500 mg')
+    RETURNING id INTO v_item;
+    UPDATE clinical.prescription SET status = 'ISSUED', issued_at = now() WHERE id = v_tmp;
+    BEGIN
+        INSERT INTO clinical.medication_administration
+            (prescription_item_id, encounter_id, patient_id, status, administered_at, administered_by, recorded_by)
+        VALUES (v_item, v_e3, v_p1.id, 'GIVEN', now(), v_doctor, 'smoke');
+        RAISE EXCEPTION 'FAIL: dose charted after discharge';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        RAISE NOTICE 'PASS  the MAR is for current inpatients only (not OPD, not after discharge)';
+    END;
+
+    ---------------------------------------------------------------- ward indents
+    SELECT id INTO v_store FROM pharmacy.store WHERE code = 'DISPENSARY';
+    SELECT id INTO v_drug FROM pharmacy.drug WHERE is_active ORDER BY brand_name LIMIT 1;
+    SELECT id INTO v_ward_gm FROM ipd.ward WHERE code = 'GMW';
+    SELECT id INTO v_ward_gf FROM ipd.ward WHERE code = 'GFW';
+    SELECT b.id INTO v_bed_gf FROM ipd.bed AS b
+    WHERE b.ward_id = v_ward_gf AND b.status = 'AVAILABLE' AND b.is_active ORDER BY b.bed_code LIMIT 1;
+    ASSERT v_bed_gf IS NOT NULL, 'no available bed in the female ward';
+    INSERT INTO ipd.bed_assignment (admission_id, bed_id) VALUES (v_a2, v_bed_gf);
+    BEGIN
+        INSERT INTO pharmacy.ward_indent (ward_id, bed_id, store_id, raised_by, created_by)
+        VALUES (v_ward_gm, v_bed_gf, v_store, v_doctor, 'smoke');
+        RAISE EXCEPTION 'FAIL: indent for a bed in another ward';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        RAISE NOTICE 'PASS  an indent''s bed is in its ward';
+    END;
+    INSERT INTO pharmacy.ward_indent (ward_id, bed_id, admission_id, store_id, priority, raised_by, created_by)
+    VALUES (v_ward_gf, v_bed_gf, v_a2, v_store, 'URGENT', v_doctor, 'smoke') RETURNING * INTO v_indent;
+    ASSERT v_indent.indent_number ~ '^IND/[0-9]{2}-[0-9]{2}/[0-9]{6}$', 'indent number ' || v_indent.indent_number;
+    BEGIN
+        UPDATE pharmacy.ward_indent SET status = 'SUBMITTED', submitted_at = now(), updated_by = 'smoke'
+        WHERE id = v_indent.id;
+        RAISE EXCEPTION 'FAIL: empty indent sent';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        RAISE NOTICE 'PASS  an empty indent cannot be sent';
+    END;
+    INSERT INTO pharmacy.ward_indent_line (indent_id, line_no, item_type, drug_id, item_text, quantity_requested)
+    VALUES (v_indent.id, 1, 'DRUG', v_drug, 'Formulary medicine', 20),
+           (v_indent.id, 2, 'CONSUMABLE', NULL, 'IV cannula 20G', 4);
+    BEGIN
+        INSERT INTO pharmacy.ward_indent_line (indent_id, line_no, item_type, item_text, quantity_requested)
+        VALUES (v_indent.id, 3, 'DRUG', 'Unlisted medicine', 1);
+        RAISE EXCEPTION 'FAIL: medicine line without a formulary item';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    BEGIN
+        UPDATE pharmacy.ward_indent SET status = 'ISSUED', issued_at = now(), issued_by = v_doctor WHERE id = v_indent.id;
+        RAISE EXCEPTION 'FAIL: draft indent issued';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        RAISE NOTICE 'PASS  an indent is sent before it is issued';
+    END;
+    UPDATE pharmacy.ward_indent SET status = 'SUBMITTED', submitted_at = now(), updated_by = 'smoke'
+    WHERE id = v_indent.id;
+    BEGIN
+        UPDATE pharmacy.ward_indent_line SET quantity_requested = 30 WHERE indent_id = v_indent.id AND line_no = 1;
+        RAISE EXCEPTION 'FAIL: sent indent line changed';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        NULL;
+    END;
+    BEGIN
+        UPDATE pharmacy.ward_indent SET priority = 'STAT' WHERE id = v_indent.id;
+        RAISE EXCEPTION 'FAIL: sent indent header changed';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        RAISE NOTICE 'PASS  a sent indent is locked (only the quantities issued are recorded)';
+    END;
+    BEGIN
+        UPDATE pharmacy.ward_indent SET status = 'ISSUED', issued_at = now(), issued_by = v_doctor WHERE id = v_indent.id;
+        RAISE EXCEPTION 'FAIL: indent issued without quantities';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    BEGIN
+        UPDATE pharmacy.ward_indent_line SET quantity_issued = 10 WHERE indent_id = v_indent.id AND line_no = 2;
+        RAISE EXCEPTION 'FAIL: more issued than requested';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    UPDATE pharmacy.ward_indent_line SET quantity_issued = quantity_requested WHERE indent_id = v_indent.id;
+    UPDATE pharmacy.ward_indent SET status = 'ISSUED', issued_at = now(), issued_by = v_doctor, updated_by = 'smoke'
+    WHERE id = v_indent.id;
+    BEGIN
+        UPDATE pharmacy.ward_indent SET status = 'CANCELLED', cancelled_at = now(), cancel_reason = 'late'
+        WHERE id = v_indent.id;
+        RAISE EXCEPTION 'FAIL: issued indent cancelled';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        NULL;
+    END;
+    BEGIN
+        DELETE FROM pharmacy.ward_indent WHERE id = v_indent.id;
+        RAISE EXCEPTION 'FAIL: indent deleted';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        NULL;
+    END;
+    SELECT count(*) INTO v_count FROM audit.event_log
+    WHERE entity_type = 'ward_indent' AND entity_id = v_indent.indent_number AND patient_id = v_p2.id;
+    ASSERT v_count = 3, format('expected 3 audit rows for the indent (raised, sent, issued), found %s', v_count);
+    RAISE NOTICE 'PASS  indent % issued; issued indents are final and every step is audited', v_indent.indent_number;
+
+    INSERT INTO pharmacy.ward_indent (ward_id, store_id, raised_by, created_by)
+    VALUES (v_ward_gf, v_store, v_doctor, 'smoke') RETURNING * INTO v_indent;
+    BEGIN
+        UPDATE pharmacy.ward_indent SET status = 'CANCELLED', cancelled_at = now() WHERE id = v_indent.id;
+        RAISE EXCEPTION 'FAIL: indent cancelled without a reason';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    UPDATE pharmacy.ward_indent SET status = 'CANCELLED', cancelled_at = now(), cancel_reason = 'Raised twice'
+    WHERE id = v_indent.id;
+    RAISE NOTICE 'PASS  a cancelled indent records why';
 
     ---------------------------------------------------------------- CDSS alerts
     BEGIN

@@ -160,6 +160,7 @@ public class EntriesService {
         if (note.signedAt() != null) {
             throw ApiException.conflict("NOTE_SIGNED", "A signed note cannot be edited; add an amendment");
         }
+        requireFreeText(note);
         if (repository.updateDraft(noteId, content, version) == 0) {
             throw new ApiException(HttpStatus.PRECONDITION_FAILED, "STALE_NOTE", "The draft changed meanwhile; reload it");
         }
@@ -172,6 +173,7 @@ public class EntriesService {
         if (note.signedAt() != null) {
             throw ApiException.conflict("NOTE_SIGNED", "This note is already signed");
         }
+        requireFreeText(note);
         repository.sign(noteId);
         UUID patientId = requireEncounter(encounterId).patientId();
         audit.record(Action.UPDATE, "clinical_note", noteId, patientId, Map.of("action", "signed"));
@@ -191,6 +193,14 @@ public class EntriesService {
 
     public List<Note> notes(UUID encounterId) {
         return repository.notes(encounterId);
+    }
+
+    /** Structured discharge summaries keep text and structure together: they change only in the builder. */
+    private static void requireFreeText(Note note) {
+        if (note.structured()) {
+            throw ApiException.conflict("STRUCTURED_SUMMARY",
+                    "This discharge summary is edited and signed from the admission's discharge summary");
+        }
     }
 
     // ------------------------------------------------------------------ caller

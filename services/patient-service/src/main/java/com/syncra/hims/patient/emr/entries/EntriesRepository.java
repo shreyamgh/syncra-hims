@@ -26,8 +26,10 @@ public class EntriesRepository {
                           String severity, String status, String recordedBy, Instant recordedAt) {
     }
 
+    /** {@code structured}: a discharge summary written in the builder (edited and signed there). */
     public record Note(UUID id, UUID encounterId, String noteType, String content, UUID authorId, String author,
-                       Instant signedAt, UUID amendsNoteId, boolean enteredInError, long version, Instant createdAt) {
+                       Instant signedAt, UUID amendsNoteId, boolean enteredInError, long version, Instant createdAt,
+                       boolean structured) {
     }
 
     private static final String DIAGNOSIS = """
@@ -40,7 +42,7 @@ public class EntriesRepository {
             """;
     private static final String NOTE = """
             SELECT n.id, n.encounter_id, n.note_type, n.content, n.author_id, s.full_name, n.signed_at, n.amends_note_id,
-                   n.is_entered_in_error, n.version, n.created_at
+                   n.is_entered_in_error, n.version, n.created_at, n.sections IS NOT NULL AS structured
             FROM clinical.clinical_note n JOIN core.staff s ON s.id = n.author_id
             """;
 
@@ -177,7 +179,7 @@ public class EntriesRepository {
         return new Note(rs.getObject("id", UUID.class), rs.getObject("encounter_id", UUID.class), rs.getString("note_type"),
                 rs.getString("content"), rs.getObject("author_id", UUID.class), rs.getString("full_name"),
                 instant(rs, "signed_at"), rs.getObject("amends_note_id", UUID.class), rs.getBoolean("is_entered_in_error"),
-                rs.getLong("version"), instant(rs, "created_at"));
+                rs.getLong("version"), instant(rs, "created_at"), rs.getBoolean("structured"));
     }
 
     private static Instant instant(ResultSet rs, String column) throws SQLException {

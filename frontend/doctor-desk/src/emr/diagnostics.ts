@@ -4,10 +4,11 @@
 import type { AnalyteTemplate, NewResultValue, ResultFlag, ResultTemplate } from '../api/types';
 
 /** Which desks a signed-in user can open, by role. */
-export type DeskId = 'doctor' | 'lab' | 'imaging' | 'front' | 'pharmacy' | 'admin';
+export type DeskId = 'doctor' | 'ward' | 'lab' | 'imaging' | 'front' | 'pharmacy' | 'admin';
 
 export const DESKS: { id: DeskId; label: string; roles: string[] }[] = [
   { id: 'doctor', label: 'Doctor Desk', roles: ['DOCTOR', 'NURSE'] },
+  { id: 'ward', label: 'Nursing station', roles: ['NURSE', 'DOCTOR', 'ADMINISTRATOR'] },
   { id: 'lab', label: 'Laboratory', roles: ['LAB_TECHNICIAN', 'NURSE'] },
   { id: 'imaging', label: 'Imaging', roles: ['RADIOGRAPHER', 'RADIOLOGIST'] },
   { id: 'front', label: 'Front office', roles: ['RECEPTIONIST', 'BILLING_CLERK', 'ADMINISTRATOR'] },

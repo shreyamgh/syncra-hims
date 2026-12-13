@@ -37,6 +37,8 @@ import org.hl7.fhir.common.hapi.validation.support.InMemoryTerminologyServerVali
 import org.hl7.fhir.common.hapi.validation.support.SnapshotGeneratingValidationSupport;
 import org.hl7.fhir.common.hapi.validation.support.ValidationSupportChain;
 import org.hl7.fhir.common.hapi.validation.validator.FhirInstanceValidator;
+import org.hl7.fhir.r4.model.Appointment;
+import org.hl7.fhir.r4.model.CarePlan;
 import org.hl7.fhir.r4.model.Bundle;
 import org.hl7.fhir.r4.model.Composition;
 import org.hl7.fhir.r4.model.DiagnosticReport;
@@ -114,6 +116,51 @@ class HealthRecordBuilderTest {
         assertThat(paracetamol.getDosageInstructionFirstRep().getRoute().getCodingFirstRep().getCode()).isEqualTo("26643006");
         assertThat(paracetamol.getReasonReferenceFirstRep().getReference()).startsWith("urn:uuid:");
         assertThat(meds.get(1).getDosageInstructionFirstRep().getAsNeededBooleanType().booleanValue()).isTrue();
+    }
+
+    @Test
+    void aStructuredDischargeSummaryCarriesItsProceduresTakeHomeMedicinesAndFollowUp() {
+        Instant discharged = Instant.parse("2026-11-19T07:00:00Z");
+        EncounterRecord base = ipd(discharged);
+        Note summary = new Note(UUID.fromString("00000000-0000-0000-0000-0000000001d9"), "DISCHARGE_SUMMARY",
+                "DISCHARGE SUMMARY\n\nFinal diagnoses\n1. Dengue haemorrhagic fever (ICD-10 A91) - primary",
+                DOCTOR, discharged.minusSeconds(600),
+                new EncounterRecord.DischargeSections(
+                        List.of(new EncounterRecord.SummaryDiagnosis("Dengue haemorrhagic fever", "A91", true)),
+                        "Managed with IV fluids; platelets recovered.",
+                        List.of(new EncounterRecord.SummaryProcedure("Platelet transfusion", LocalDate.of(2026, 11, 16),
+                                "One unit of random donor platelets")),
+                        "Stable",
+                        List.of(new EncounterRecord.SummaryMedication("Tab Pantoprazole 40 mg", "1 tab", "ORAL", "OD", 7,
+                                "Before breakfast")),
+                        "Plenty of oral fluids. Return if bleeding or abdominal pain.",
+                        LocalDate.of(2026, 11, 26)));
+        EncounterRecord stay = new EncounterRecord(base.encounter(), base.patient(), base.admission(), base.vitals(),
+                base.complaints(), base.diagnoses(), base.allergies(), base.prescriptions(), base.orders(),
+                base.studies(), base.immunizations(), List.of(summary), base.practitioners(), base.invoices());
+
+        Bundle bundle = builder.build(HiType.DISCHARGE_SUMMARY, stay).orElseThrow();
+        assertValid(bundle);
+        Composition composition = (Composition) bundle.getEntryFirstRep().getResource();
+        assertThat(composition.getSection()).extracting(Composition.SectionComponent::getTitle)
+                .containsSubsequence("Procedures", "Medications", "Care plan", "Document reference");
+
+        org.hl7.fhir.r4.model.Procedure procedure = resources(bundle, org.hl7.fhir.r4.model.Procedure.class).get(0);
+        assertThat(procedure.getCode().getText()).isEqualTo("Platelet transfusion");
+        assertThat(procedure.getStatus()).isEqualTo(org.hl7.fhir.r4.model.Procedure.ProcedureStatus.COMPLETED);
+        assertThat(procedure.getPerformedDateTimeType().getValueAsString()).isEqualTo("2026-11-16");
+
+        // Take-home medicines come from the summary, not from the stay's inpatient orders.
+        List<MedicationRequest> meds = resources(bundle, MedicationRequest.class);
+        assertThat(meds).extracting(m -> m.getMedicationCodeableConcept().getText())
+                .containsExactly("Tab Pantoprazole 40 mg");
+        assertThat(meds.get(0).getDosageInstructionFirstRep().getText()).contains("1 tab", "for 7 days", "Before breakfast");
+        assertThat(meds.get(0).getReasonReferenceFirstRep().getReference()).startsWith("urn:uuid:");
+
+        assertThat(resources(bundle, CarePlan.class)).extracting(CarePlan::getTitle).containsExactly("Discharge advice");
+        assertThat(resources(bundle, Appointment.class)).hasSize(1);
+        assertThat(resources(bundle, Appointment.class).get(0).getRequestedPeriodFirstRep().getStartElement()
+                .getValueAsString()).isEqualTo("2026-11-26");
     }
 
     @Test

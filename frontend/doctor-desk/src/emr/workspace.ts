@@ -67,9 +67,10 @@ export function noteViews(notes: NoteRecord[], me: Me | null): NoteView[] {
         amends: note.amendsNoteId ? byId.get(note.amendsNoteId) : undefined,
         amendedBy,
         mine,
-        canEdit: mine && state === 'DRAFT',
-        canSign: mine && state === 'DRAFT',
-        canAmend: mine && state === 'SIGNED' && note.noteType !== 'RADIOLOGY_REPORT',
+        // A structured discharge summary is written, signed and amended in the admission's builder.
+        canEdit: mine && state === 'DRAFT' && !note.structured,
+        canSign: mine && state === 'DRAFT' && !note.structured,
+        canAmend: mine && state === 'SIGNED' && note.noteType !== 'RADIOLOGY_REPORT' && !note.structured,
         canMarkInError: mine && state !== 'IN_ERROR',
       };
     });

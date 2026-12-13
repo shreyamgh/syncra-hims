@@ -17,6 +17,7 @@ modelled on C-DAC's e-Sushrut architecture.
 | 8 | Laboratory and imaging desks, critical-result call log, in-browser DICOM viewer (OHIF), vaccinations on the Doctor Desk | **Done** |
 | 9 | Pharmacy: stores, goods receipt, requisitions, FEFO dispensing, GST invoices, Schedule H1 register | **Done** |
 | 10 | ABDM Milestone 3 (this hospital as HIU) and all eight ABDM record types, with coded lab results | **Done** (simulated ABDM) |
+| 11 | Nursing station: 50-bed ward board and housekeeping, bedside charting and MAR, structured discharge summary, ward indents to the pharmacy | **Done** |
 
 **In the specification but not built yet:** operation theatre scheduling, the emergency
 department, insurance / TPA claims, a DICOM Modality Worklist for the scanners, Camunda
@@ -133,7 +134,7 @@ ranges and critical limits**. These are typical published values, not this labor
 The laboratory must replace them with its own validated, method-specific ranges
 (NABL / ISO 15189) before go-live, the same caution as the drug-safety knowledge base.
 
-`make test-db` runs 48 checks of these rules as the application's database user
+`make test-db` runs 62 checks of these rules as the application's database user
 and rolls everything back afterwards.
 
 ### How initialisation runs
@@ -214,7 +215,11 @@ endpoint, and writes the audit trail.
 | `PUT /api/v1/ipd/beds/{code}/status` | nurse, admin | Housekeeping (CLEANING → AVAILABLE, maintenance, block, reserve) |
 | `POST /api/v1/ipd/admissions` | admission desk | Admit, with an optional bed; issues `ADM/YY-YY/NNNNNN` |
 | `POST /api/v1/ipd/admissions/{id}/bed` | nurse, doctor, desk | Allocate a bed or transfer |
-| `POST /api/v1/ipd/admissions/{id}/discharge-initiation`, `/discharge` | nurse, doctor | Discharge: releases the bed and closes the stay. `EXPIRED` marks the patient deceased |
+| `POST /api/v1/ipd/admissions/{id}/discharge-initiation`, `/discharge` | nurse, doctor, admin | Discharge: releases the bed (to cleaning) and then closes the stay; the database refuses to close a stay that still holds a bed. `EXPIRED` (with the time of death) marks the patient deceased |
+| `GET /api/v1/ipd/admissions/{id}/mar?date=` | doctor, nurse | Medication administration record for a day (IST): each issued inpatient prescription line with its charted doses (audited read) |
+| `POST /api/v1/ipd/admissions/{id}/mar[?confirmRepeat=true]` | doctor, nurse | Chart a dose: given, held, refused, missed or not available (a reason unless given). Refused: a stay that has ended, a line that has stopped, a time in the future or before the order. A dose within an hour of the last one needs `confirmRepeat` (409 `REPEAT_DOSE`) |
+| `POST …/mar/{administrationId}/entered-in-error` | doctor, nurse | Withdraw a wrong entry with the reason. Charted doses are never edited or deleted |
+| `GET` / `PUT …/discharge-summary` (`If-Match`), `POST …/discharge-summary/sign` (`If-Match`) | read: doctor, nurse; write: doctor | Structured discharge summary: final diagnoses (ICD-10, one primary), hospital course, procedures, condition at discharge, discharge medicines, follow-up. Signed as a `DISCHARGE_SUMMARY` note that never changes; a correction is a signed amendment. Signing records the final diagnoses on the encounter |
 | `GET /api/v1/emr/vaccines` | doctor, nurse | Vaccine catalogue (UIP schedule and others) for the pick-list |
 | `POST /api/v1/emr/encounters/{id}/immunizations` | doctor, nurse | Record a vaccination, or an earlier dose transcribed from the patient's card (`primarySource: false`, `reportOrigin`), or a dose not given (`status: NOT_DONE`, with the reason). Refused: an expired vial or one without batch and expiry, a dose outside the visit or beyond the vaccine's series, or a dose already on record. Allowed up to 24 h after the visit ends |
 | `POST …/immunizations/{immunizationId}/entered-in-error` | doctor, nurse | Withdraw a wrong entry. Vaccinations are never edited or deleted |
@@ -375,9 +380,9 @@ or an unclear frequency, it says so instead of guessing.
 The same web app (`:3000`) opens the right desk for each sign-in: doctors get the Doctor
 Desk; lab technicians the **Laboratory**; radiographers and radiologists **Imaging**;
 receptionists and billing clerks the **Front office**; pharmacists the **Pharmacy**;
-administrators the **Administration** desk (and the front office). Nurses get both the
-Doctor Desk and the Laboratory, where they collect samples, and switch between them in
-the header. Each list refreshes on its own every 20–30 s.
+administrators the **Administration** desk (and the front office). Nurses, doctors and
+administrators also get the **Nursing station**. Nurses get the Doctor Desk and the
+Laboratory too, where they collect samples, and switch between desks in the header. Each list refreshes on its own every 20–30 s.
 
 **Laboratory** (LIS worklist):
 
@@ -530,6 +535,43 @@ Alt+E edits the open patient, Ctrl+Enter issues the token):
 - **Billing**: interim IPD bills with charges added from the tariff, advances, final
   bills and receipts. Bills print from `/print.html` (GST invoice or bill of supply).
 
+## Nursing station
+
+Nurses, doctors and administrators get the **Nursing station** desk (Alt+1 ward board,
+Alt+2 ward indents). Administrators see the board, admissions, transfers, discharge and
+housekeeping, but not the clinical record.
+
+- **Ward board**: all 50 beds of the seven wards on one screen, with occupancy per ward
+  and each bed's state (available, occupied, reserved, cleaning, maintenance, blocked).
+  An occupied bed shows the patient's name, UHID, age and sex, admission number
+  (`ADM/YY-YY/NNNNNN`), day of stay and admitting doctor. Filter by ward or search by
+  bed, UHID, name or admission number (`/`).
+- **Housekeeping**: a free bed offers only the moves the service allows (mark clean,
+  maintenance, block, reserve, release). **Admit** into a free bed: find the patient,
+  then department, doctor and type. The bed list holds the free beds suitable for the
+  patient's sex in the chosen category, and the desk warns when the chosen bed isn't one.
+- **Inpatient chart** (doctors and nurses): bedside vitals, nursing and progress notes,
+  allergies; **transfer** to another bed, where a refusal (bed taken, ward gender rule)
+  is shown with the server's reason; **discharge**, started and then completed with
+  the outcome. `EXPIRED` needs the time of death and a confirmation.
+- **MAR**: the day's inpatient medicines with every dose charted against them and how
+  many of the day's doses are accounted for. Doctors order inpatient medicines here,
+  through the same drug-safety (CDSS) check as the OPD.
+- **Discharge summary** (doctors write, nurses read): starts from the stay's diagnoses
+  and current medicines. Save as a draft (only its author edits it), sign, print, amend.
+  Once discharged, the signed summary goes into the ABDM `DischargeSummary` bundle,
+  with procedures, take-home medicines and the follow-up visit taken from the summary.
+- **Ward indents**: a nurse raises a requisition of medicines (from the formulary, with
+  the stock in the pharmacy and main store) and consumables for the ward or for a bed,
+  routine, urgent or STAT, to the pharmacy or the main store. It is saved as a draft or
+  sent, and its status followed: draft, sent, issued, cancelled.
+
+In the database: `clinical.medication_administration` (append-only, entered-in-error
+only), the `sections` of a `DISCHARGE_SUMMARY` note (immutable once signed), and
+`pharmacy.ward_indent` / `ward_indent_line` (`IND/` numbers; the header and lines lock
+once sent; issued and cancelled indents are final). Triggers enforce these rules and
+write `audit.event_log` rows.
+
 ## Pharmacy
 
 `services/pharmacy-service` (port 8084, behind the gateway) and the **Pharmacy** desk
@@ -553,6 +595,13 @@ OPD pharmacy counter; every movement is written to an append-only ledger.
   A batch is written off (all or part) with a reason.
 - **H1 register**: every Schedule H1 supply with prescriber, patient, drug, batch and
   quantity (Drugs and Cosmetics Rules 1945, rule 65(3)).
+- **Ward indents**: indents sent by the wards, STAT and urgent first. Issue a quantity for
+  each line, at most what was asked and 0 for an item that can't be supplied. Medicines
+  leave the chosen store earliest expiry first as `WARD_ISSUE` movements against the
+  indent. A shortage stops the issue and says how much is in date. An indent can also be
+  declined with a reason. Endpoints: `GET /api/v1/pharmacy/indents?ward=&status=`,
+  `GET …/indents/items?q=`, `POST …/indents`, `PUT …/indents/{id}` (`If-Match`),
+  `POST …/{id}/submit`, `…/{id}/cancel`, `…/{id}/issue`.
 
 The formulary seeded in `init-schema.sql` (16 common OPD medicines with schedules, GST
 rates and reorder levels) is a starter list for the hospital's pharmacist to review.
@@ -765,14 +814,14 @@ the `hiStatus` values an HIU reports (`OK` / `ERRORED` here).
 ```bash
 make test           # all of the below except test-db (about 15 minutes)
 make test-gateway   # 17 tests: auth, audience/expiry/signature, CB fallback, CORS, request id, dictation roles, routes, sign-in, PACS viewer cookie, ABDM callbacks and data push
-make test-patient   # 60 tests: domain rules, lab range flagging + API/EMR tests (registration and ETag edits, diagnoses, notes, orders, server-side result flags, critical-result call log, vaccinations, PACS index, CDSS at signing) against a real Postgres 16
+make test-patient   # 63 tests: domain rules, lab range flagging + API/EMR tests (registration and ETag edits, diagnoses, notes, orders, server-side result flags, critical-result call log, vaccinations, PACS index, CDSS at signing, MAR, structured discharge summary, bed released before discharge) against a real Postgres 16
 make test-iam       # 6 tests: password rules, sign-in, lockout, refresh rotation and reuse, administration
-make test-pharmacy  # 5 tests: goods receipt rules, FEFO requisition and dispensing, never expired stock, Schedule X, write-off, H1 register
+make test-pharmacy  # 7 tests: goods receipt rules, FEFO requisition and dispensing, never expired stock, Schedule X, write-off, H1 register, ward indents (FEFO issue, shortage, decline, audit)
 make test-billing   # 15 tests: bed-day census, rounding, amount in words; OPD/IPD/payment/print API tests; pharmacy GST invoice at MRP
-make test-abdm      # 61 tests: Fidelius vs reference vectors, FHIR validation of all eight record types, coded lab values, ABHA OTP and Aadhaar enrolment, Scan & Share, HIP- and patient-initiated linking, consent, encrypted transfer, HIU consent and data push, callback auth
+make test-abdm      # 62 tests: Fidelius vs reference vectors, FHIR validation of all eight record types, coded lab values, structured discharge summary, ABHA OTP and Aadhaar enrolment, Scan & Share, HIP- and patient-initiated linking, consent, encrypted transfer, HIU consent and data push, callback auth
 make test-ai        # 66 tests: extraction (incl. diagnoses, ICD-10), CDSS rules, pause segmentation, dictation protocol, health
-make test-web       # 100 tests: Doctor Desk flows, orders/notes/allergies/vaccinations, records from other hospitals, lab and imaging desks, critical calls, front office (search, duplicates side by side, ETag edits, ABHA OTP and Aadhaar enrolment, Scan & Share, OPD queue), waiting-area display, administration, pharmacy, sign-in; + production build
-make test-db        # 49 schema checks as the app role (postgres must be running; rolled back)
+make test-web       # 125 tests: Doctor Desk flows, nursing station (ward board, housekeeping, admit, transfer errors, vitals, MAR, discharge summary, death, indents), orders/notes/allergies/vaccinations, records from other hospitals, lab and imaging desks, critical calls, front office (search, duplicates side by side, ETag edits, ABHA OTP and Aadhaar enrolment, Scan & Share, OPD queue), waiting-area display, administration, pharmacy (incl. issuing ward indents), sign-in; + production build
+make test-db        # 62 schema checks as the app role (postgres must be running; rolled back)
 ```
 
 ## Notes
@@ -780,7 +829,9 @@ make test-db        # 49 schema checks as the app role (postgres must be running
 - **No schema migrations yet.** `database/init-schema.sql` runs only when the database
   volume is first created. After a schema change, a development database is either reset
   (`make down`, `docker volume rm syncra-hims_pgdata`, `make up`, `make seed-dev`,
-  `make seed-demo`) or upgraded by hand with the equivalent `ALTER`s. Adopt Flyway (or
+  `make seed-demo`) or upgraded by hand with the equivalent `ALTER`s. The nursing
+  station's changes are in `database/upgrades/2026-12-ipd-nursing-station.sql`, run once
+  as the schema owner (instructions in the file). Adopt Flyway (or
   similar) before go-live so a hospital's data is upgraded in place.
 - **Spring Boot 3.2.12** is used as specified. The 3.2 line no longer gets
   open-source support. Moving to a current 3.x release is recommended before go-live.

@@ -59,6 +59,11 @@ public class BillingService {
         if ("CANCELLED".equals(bill.status())) {
             throw ApiException.conflict("ALREADY_CANCELLED", "The bill is already cancelled");
         }
+        jdbc.sql("""
+                SELECT claim_number FROM billing.claim WHERE bill_id = :bill AND status NOT IN ('DRAFT', 'REJECTED') LIMIT 1
+                """).param("bill", billId).query(String.class).optional().ifPresent(claim -> {
+                    throw ApiException.conflict("CLAIM_ON_BILL", "Claim " + claim + " was made on this bill; it cannot be cancelled");
+                });
         BillRepository.Balance balance = bills.balance(billId);
         if (balance.received().subtract(balance.refunded()).signum() != 0) {
             throw ApiException.conflict("PAYMENTS_EXIST",

@@ -123,7 +123,27 @@ public record EncounterRecord(
      */
     public record Invoice(UUID id, String number, String billType, Instant issuedAt, BigDecimal gross,
                           BigDecimal discount, BigDecimal tax, BigDecimal net, BigDecimal roundOff, BigDecimal payable,
-                          List<InvoiceLine> lines) {
+                          List<InvoiceLine> lines, BigDecimal received, BigDecimal refunded, Cover cover) {
+
+        /** A bill with nothing known of its payments or cover. */
+        public Invoice(UUID id, String number, String billType, Instant issuedAt, BigDecimal gross, BigDecimal discount,
+                       BigDecimal tax, BigDecimal net, BigDecimal roundOff, BigDecimal payable, List<InvoiceLine> lines) {
+            this(id, number, billType, issuedAt, gross, discount, tax, net, roundOff, payable, lines, BigDecimal.ZERO,
+                    BigDecimal.ZERO, null);
+        }
+
+        /** Paid in full (refunds counted back). */
+        public boolean isBalanced() {
+            return payable.subtract(received).add(refunded).signum() == 0;
+        }
+    }
+
+    /**
+     * The payer's part of a bill, from the stay's claim (a scheme such as PM-JAY or CGHS, an
+     * insurer, a TPA or a corporate). {@code payerShare}: approved, or claimed while pending.
+     */
+    public record Cover(String payerCode, String payerName, String payerType, String scheme, String claimNumber,
+                        String claimStatus, BigDecimal payerShare, BigDecimal settled) {
     }
 
     /**
@@ -134,7 +154,16 @@ public record EncounterRecord(
                               String description, LocalDate serviceDate, BigDecimal quantity, String unit,
                               BigDecimal unitPrice, BigDecimal gross, BigDecimal discount, BigDecimal gstRate,
                               BigDecimal tax, BigDecimal lineTotal, BigDecimal mrp, String batchNumber,
-                              LocalDate expiryDate, String medicineName) {
+                              LocalDate expiryDate, String medicineName, String includedIn) {
+
+        public InvoiceLine(UUID id, int sequence, String serviceCode, String serviceName, String category,
+                           String description, LocalDate serviceDate, BigDecimal quantity, String unit,
+                           BigDecimal unitPrice, BigDecimal gross, BigDecimal discount, BigDecimal gstRate,
+                           BigDecimal tax, BigDecimal lineTotal, BigDecimal mrp, String batchNumber,
+                           LocalDate expiryDate, String medicineName) {
+            this(id, sequence, serviceCode, serviceName, category, description, serviceDate, quantity, unit, unitPrice,
+                    gross, discount, gstRate, tax, lineTotal, mrp, batchNumber, expiryDate, medicineName, null);
+        }
 
         public boolean isMedicine() {
             return mrp != null;

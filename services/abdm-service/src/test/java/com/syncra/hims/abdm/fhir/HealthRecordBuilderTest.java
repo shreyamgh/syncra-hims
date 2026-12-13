@@ -406,6 +406,58 @@ class HealthRecordBuilderTest {
     }
 
     @Test
+    void anInsuredInpatientInvoiceNamesThePayerAndTheSplitAndMarksPackageInclusions() {
+        EncounterRecord base = ipd(Instant.parse("2026-11-19T07:00:00Z"));
+        LocalDate day = LocalDate.of(2026, 11, 15);
+        BigDecimal zero = BigDecimal.ZERO.setScale(2);
+        EncounterRecord.InvoiceLine pkg = new EncounterRecord.InvoiceLine(UUID.fromString("00000000-0000-0000-0000-00000000c211"),
+                1, "PKG-NVD", "Normal Delivery Package", "PACKAGE", "Normal Delivery Package (15 Nov – 17 Nov)", day,
+                BigDecimal.ONE, null, new BigDecimal("12600.00"), new BigDecimal("12600.00"), zero, zero, zero,
+                new BigDecimal("12600.00"), null, null, null, null, null);
+        EncounterRecord.InvoiceLine bed = new EncounterRecord.InvoiceLine(UUID.fromString("00000000-0000-0000-0000-00000000c212"),
+                2, "BED-DAY", "Bed Charges", "BED", "Bed charges — GFW-02, General (15 Nov – 17 Nov)", day,
+                new BigDecimal("3"), null, zero, zero, zero, zero, zero, zero, null, null, null, null, "Normal Delivery Package");
+        EncounterRecord.InvoiceLine extra = new EncounterRecord.InvoiceLine(UUID.fromString("00000000-0000-0000-0000-00000000c213"),
+                3, "BED-DAY", "Bed Charges", "BED", "Bed charges — GFW-02, General (18 Nov)", day.plusDays(3),
+                BigDecimal.ONE, null, new BigDecimal("560.00"), new BigDecimal("560.00"), zero, zero, zero,
+                new BigDecimal("560.00"), null, null, null, null, null);
+        EncounterRecord.Invoice bill = new EncounterRecord.Invoice(UUID.fromString("00000000-0000-0000-0000-00000000c201"),
+                "IPB/26-27/000012", "IPD", Instant.parse("2026-11-19T06:30:00Z"), new BigDecimal("13160.00"), zero, zero,
+                new BigDecimal("13160.00"), zero, new BigDecimal("13160.00"), List.of(pkg, bed, extra),
+                new BigDecimal("13160.00"), zero, new EncounterRecord.Cover("PMJAY", "Ayushman Bharat PM-JAY", "GOVT_SCHEME",
+                        "PMJAY", "CLM/26-27/000004", "SETTLED", new BigDecimal("12600.00"), new BigDecimal("12600.00")));
+        EncounterRecord stay = new EncounterRecord(base.encounter(), base.patient(), base.admission(), base.vitals(),
+                base.complaints(), base.diagnoses(), base.allergies(), base.prescriptions(), base.orders(), base.studies(),
+                base.immunizations(), base.notes(), base.practitioners(), List.of(bill));
+
+        Bundle bundle = builder.build(HiType.INVOICE, stay).orElseThrow();
+        assertValid(bundle);
+        Composition composition = (Composition) bundle.getEntryFirstRep().getResource();
+        assertThat(composition.getTitle()).isEqualTo("IPD Invoice Record");
+
+        org.hl7.fhir.r4.model.Invoice invoice = resources(bundle, org.hl7.fhir.r4.model.Invoice.class).get(0);
+        assertThat(invoice.getStatus()).isEqualTo(org.hl7.fhir.r4.model.Invoice.InvoiceStatus.BALANCED);
+        assertThat(invoice.getType().getCodingFirstRep().getCode()).isEqualTo("02");
+        assertThat(invoice.getParticipantFirstRep().getRole().getText()).isEqualTo("Payer");
+        org.hl7.fhir.r4.model.Organization payer = resources(bundle, org.hl7.fhir.r4.model.Organization.class).stream()
+                .filter(o -> "Ayushman Bharat PM-JAY".equals(o.getName())).findFirst().orElseThrow();
+        assertThat(payer.getTypeFirstRep().getCodingFirstRep().getCode()).isEqualTo("pay");
+        assertThat(invoice.getParticipantFirstRep().getActor().getReference()).startsWith("urn:uuid:");
+        assertThat(invoice.getPaymentTerms()).isEqualTo(
+                "Ayushman Bharat PM-JAY (claim CLM/26-27/000004, settled): ₹12600.00. Payable by the patient: ₹560.00.");
+        assertThat(resources(bundle, org.hl7.fhir.r4.model.ChargeItem.class))
+                .filteredOn(ci -> !ci.getNote().isEmpty())
+                .extracting(ci -> ci.getNoteFirstRep().getText())
+                .containsExactly("Included in Normal Delivery Package (no separate charge)");
+
+        // Deterministic: the same bill gives the same resources.
+        Bundle again = builder.build(HiType.INVOICE, stay).orElseThrow();
+        assertThat(resources(again, org.hl7.fhir.r4.model.Organization.class)).extracting(o -> o.getIdElement().getIdPart())
+                .containsExactlyElementsOf(resources(bundle, org.hl7.fhir.r4.model.Organization.class).stream()
+                        .map(o -> o.getIdElement().getIdPart()).toList());
+    }
+
+    @Test
     void invoiceRecordItemisesFinalBillsWithGstAndBatches() {
         EncounterRecord record = withBills(opd());
         assertThat(builder.available(record)).contains(HiType.INVOICE);

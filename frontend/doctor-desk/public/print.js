@@ -1,10 +1,13 @@
-// Bill print page: opened by the desk at /print.html#<billId>. Browsers copy sessionStorage into
-// tabs a page opens, so the signed-in user's token is available here. The bill's HTML (every value
-// escaped by the billing service) replaces this page; this page's CSP allows its inline styles but
-// no inline scripts.
+// Bill print page: opened by the desk at /print.html#<billId>, or framed by the billing counter
+// at /print.html#preview:<billId> (shown, not printed). Browsers copy sessionStorage into tabs a
+// page opens (and a same-origin frame shares its tab's), so the signed-in user's token is available
+// here. The bill's HTML (every value escaped by the billing service) replaces this page; this
+// page's CSP allows its inline styles but no inline scripts.
 (function () {
   window.opener = null;
-  var billId = decodeURIComponent(location.hash.slice(1));
+  var hash = decodeURIComponent(location.hash.slice(1));
+  var preview = hash.indexOf('preview:') === 0;
+  var billId = preview ? hash.slice('preview:'.length) : hash;
   var token = null;
   try { token = sessionStorage.getItem('syncra.session'); } catch (e) { /* storage blocked */ }
   function fail(message) {
@@ -21,6 +24,6 @@
     document.open();
     document.write(html);
     document.close();
-    setTimeout(function () { window.print(); }, 300);
+    if (!preview) setTimeout(function () { window.print(); }, 300);
   }).catch(function (error) { fail(error.message); });
 })();

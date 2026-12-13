@@ -4,7 +4,7 @@
 import type { AnalyteTemplate, NewResultValue, ResultFlag, ResultTemplate } from '../api/types';
 
 /** Which desks a signed-in user can open, by role. */
-export type DeskId = 'doctor' | 'ward' | 'lab' | 'imaging' | 'front' | 'pharmacy' | 'admin';
+export type DeskId = 'doctor' | 'ward' | 'lab' | 'imaging' | 'front' | 'billing' | 'pharmacy' | 'admin';
 
 export const DESKS: { id: DeskId; label: string; roles: string[] }[] = [
   { id: 'doctor', label: 'Doctor Desk', roles: ['DOCTOR', 'NURSE'] },
@@ -12,6 +12,7 @@ export const DESKS: { id: DeskId; label: string; roles: string[] }[] = [
   { id: 'lab', label: 'Laboratory', roles: ['LAB_TECHNICIAN', 'NURSE'] },
   { id: 'imaging', label: 'Imaging', roles: ['RADIOGRAPHER', 'RADIOLOGIST'] },
   { id: 'front', label: 'Front office', roles: ['RECEPTIONIST', 'BILLING_CLERK', 'ADMINISTRATOR'] },
+  { id: 'billing', label: 'Billing counter', roles: ['RECEPTIONIST', 'BILLING_CLERK', 'ADMINISTRATOR'] },
   { id: 'pharmacy', label: 'Pharmacy', roles: ['PHARMACIST'] },
   { id: 'admin', label: 'Administration', roles: ['ADMINISTRATOR'] },
 ];

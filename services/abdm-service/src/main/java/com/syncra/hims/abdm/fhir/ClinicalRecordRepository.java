@@ -281,10 +281,13 @@ public class ClinicalRecordRepository {
                        i.unit_price, i.gross_amount, i.discount_amount, i.gst_rate, i.tax_amount, i.line_total,
                        dl.mrp, b.batch_number, b.expiry_date, d.dispensing_unit,
                        trim(d.brand_name || ' ' || coalesce(d.strength, '')) AS medicine,
-                       row_number() OVER (PARTITION BY i.bill_id ORDER BY i.created_at, i.id) AS sequence
+                       row_number() OVER (PARTITION BY i.bill_id ORDER BY i.created_at, i.id) AS sequence,
+                       ps.name AS included_in
                 FROM billing.bill_item i
                 JOIN billing.bill bl ON bl.id = i.bill_id
                 JOIN billing.service s ON s.id = i.service_id
+                LEFT JOIN billing.bill_package bp ON bp.id = i.covered_by
+                LEFT JOIN billing.service ps ON ps.id = bp.package_id
                 LEFT JOIN pharmacy.dispense_line dl ON i.source_type = 'DISPENSE_LINE' AND dl.id = i.source_id
                 LEFT JOIN pharmacy.batch b ON b.id = dl.batch_id
                 LEFT JOIN pharmacy.drug d ON d.id = b.drug_id
@@ -302,15 +305,27 @@ public class ClinicalRecordRepository {
                             rs.getBigDecimal("gst_rate"), rs.getBigDecimal("tax_amount"), rs.getBigDecimal("line_total"),
                             rs.getBigDecimal("mrp"), rs.getString("batch_number"),
                             rs.getDate("expiry_date") == null ? null : rs.getDate("expiry_date").toLocalDate(),
-                            rs.getString("mrp") == null ? null : rs.getString("medicine")));
+                            rs.getString("mrp") == null ? null : rs.getString("medicine"),
+                            rs.getString("included_in")));
                     return null;
                 })
                 .list();
         return jdbc.sql("""
-                SELECT id, bill_number, bill_type, finalized_at, gross_amount, discount_amount, tax_amount, net_amount,
-                       round_off, payable_amount
-                FROM billing.bill WHERE encounter_id = :id AND status = 'FINAL'
-                ORDER BY finalized_at, bill_number
+                SELECT b.id, b.bill_number, b.bill_type, b.finalized_at, b.gross_amount, b.discount_amount, b.tax_amount,
+                       b.net_amount, b.round_off, b.payable_amount, bal.amount_received, bal.amount_refunded,
+                       c.claim_number, c.status AS claim_status,
+                       CASE c.status WHEN 'SUBMITTED' THEN c.claimed_amount ELSE c.approved_amount END AS payer_share,
+                       c.settled_amount, p.code AS payer_code, p.name AS payer_name, p.payer_type, p.scheme
+                FROM billing.bill b
+                JOIN billing.v_bill_balance bal ON bal.bill_id = b.id
+                LEFT JOIN LATERAL (
+                    SELECT * FROM billing.claim cl
+                    WHERE cl.bill_id = b.id AND cl.status IN ('SUBMITTED', 'APPROVED', 'PARTIAL', 'SETTLED')
+                    ORDER BY cl.created_at DESC LIMIT 1) c ON true
+                LEFT JOIN billing.patient_policy pp ON pp.id = c.policy_id
+                LEFT JOIN billing.payer p ON p.id = pp.payer_id
+                WHERE b.encounter_id = :id AND b.status = 'FINAL'
+                ORDER BY b.finalized_at, b.bill_number
                 """)
                 .param("id", encounterId)
                 .query((rs, n) -> new Invoice(rs.getObject("id", UUID.class), rs.getString("bill_number"),
@@ -318,7 +333,12 @@ public class ClinicalRecordRepository {
                         rs.getBigDecimal("discount_amount"), rs.getBigDecimal("tax_amount"),
                         rs.getBigDecimal("net_amount"), rs.getBigDecimal("round_off"),
                         rs.getBigDecimal("payable_amount"),
-                        lines.getOrDefault(rs.getObject("id", UUID.class), List.of())))
+                        lines.getOrDefault(rs.getObject("id", UUID.class), List.of()),
+                        rs.getBigDecimal("amount_received"), rs.getBigDecimal("amount_refunded"),
+                        rs.getString("claim_number") == null ? null : new EncounterRecord.Cover(rs.getString("payer_code"),
+                                rs.getString("payer_name"), rs.getString("payer_type"), rs.getString("scheme"),
+                                rs.getString("claim_number"), rs.getString("claim_status"),
+                                rs.getBigDecimal("payer_share"), rs.getBigDecimal("settled_amount"))))
                 .list();
     }
 

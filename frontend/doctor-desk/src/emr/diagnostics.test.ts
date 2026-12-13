@@ -18,11 +18,11 @@ describe('desks', () => {
     expect(desksFor(['NURSE'])).toEqual(['doctor', 'ward', 'lab']);
     expect(desksFor(['LAB_TECHNICIAN'])).toEqual(['lab']);
     expect(desksFor(['RADIOGRAPHER'])).toEqual(['imaging']);
-    expect(desksFor(['BILLING_CLERK'])).toEqual(['front']);
-    expect(desksFor(['RECEPTIONIST'])).toEqual(['front']);
+    expect(desksFor(['BILLING_CLERK'])).toEqual(['front', 'billing']);
+    expect(desksFor(['RECEPTIONIST'])).toEqual(['front', 'billing']);
     expect(desksFor(['PHARMACIST'])).toEqual(['pharmacy']);
     expect(desksFor(['MRD_OFFICER'])).toEqual([]);
-    expect(desksFor(['ADMINISTRATOR'])).toEqual(['ward', 'front', 'admin']);
+    expect(desksFor(['ADMINISTRATOR'])).toEqual(['ward', 'front', 'billing', 'admin']);
   });
 });
 

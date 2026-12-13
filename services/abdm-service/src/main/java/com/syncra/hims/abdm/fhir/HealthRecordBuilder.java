@@ -912,7 +912,8 @@ public class HealthRecordBuilder {
         invoice.setId(bill.id().toString());
         invoice.setMeta(new Meta().addProfile(Codes.NRCES + "Invoice"));
         invoice.addIdentifier().setSystem(properties.fhir().identifierSystem() + "/bill").setValue(bill.number());
-        invoice.setStatus(org.hl7.fhir.r4.model.Invoice.InvoiceStatus.ISSUED);
+        invoice.setStatus(bill.isBalanced() ? org.hl7.fhir.r4.model.Invoice.InvoiceStatus.BALANCED
+                : org.hl7.fhir.r4.model.Invoice.InvoiceStatus.ISSUED);
         invoice.setType(switch (bill.billType()) {
             case "PHARMACY" -> concept(Codes.BILLING, "01", "Pharmacy");
             case "IPD" -> concept(Codes.BILLING, "02", "IPD");
@@ -946,11 +947,38 @@ public class HealthRecordBuilder {
         }
         invoice.setTotalNet(money(bill.gross().subtract(bill.discount())));
         invoice.setTotalGross(money(bill.payable()));
+        if (bill.cover() != null) {
+            payer(c, invoice, bill);
+        }
         if (bill.roundOff().signum() != 0) {
             invoice.addNote().setText("Total ₹" + plain(bill.net()) + " rounded off by ₹" + plain(bill.roundOff())
                     + " to ₹" + plain(bill.payable()));
         }
         return invoice;
+    }
+
+    /**
+     * The payer of a claimed bill (a scheme, insurer, TPA or corporate) as a participant, and the
+     * split between the payer and the patient as the payment terms.
+     */
+    private void payer(Context c, org.hl7.fhir.r4.model.Invoice invoice, Invoice bill) {
+        EncounterRecord.Cover cover = bill.cover();
+        org.hl7.fhir.r4.model.Organization payer = new org.hl7.fhir.r4.model.Organization();
+        payer.setId(c.doc.id(bill.id(), "payer"));
+        payer.setMeta(new Meta().addProfile(Codes.NRCES + "Organization"));
+        payer.addIdentifier().setSystem(properties.fhir().identifierSystem() + "/payer").setValue(cover.payerCode());
+        payer.setName(cover.payerName());
+        payer.addType(concept("http://terminology.hl7.org/CodeSystem/organization-type", "pay", "Payer"));
+        invoice.addParticipant().setRole(new CodeableConcept().setText("Payer")).setActor(c.doc.add(payer));
+        BigDecimal share = cover.payerShare() == null ? BigDecimal.ZERO : cover.payerShare().min(bill.payable());
+        String status = switch (cover.claimStatus()) {
+            case "SUBMITTED" -> "claimed, awaiting the payer's decision";
+            case "PARTIAL" -> "approved in part";
+            case "SETTLED" -> "settled";
+            default -> "approved";
+        };
+        invoice.setPaymentTerms(cover.payerName() + " (claim " + cover.claimNumber() + ", " + status + "): ₹"
+                + plain(share) + ". Payable by the patient: ₹" + plain(bill.payable().subtract(share)) + ".");
     }
 
     private static void price(org.hl7.fhir.r4.model.Invoice.InvoiceLineItemComponent item,
@@ -980,6 +1008,9 @@ public class HealthRecordBuilder {
         item.setSubject(c.patient());
         item.setContext(c.encounter());
         item.setOccurrence(new DateTimeType(line.serviceDate().toString()));
+        if (line.includedIn() != null) {
+            item.addNote().setText("Included in " + line.includedIn() + " (no separate charge)");
+        }
         Quantity quantity = new Quantity().setValue(line.quantity());
         if (line.unit() != null) {
             quantity.setUnit(line.unit());

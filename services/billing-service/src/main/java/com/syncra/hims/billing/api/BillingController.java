@@ -102,6 +102,22 @@ public class BillingController {
         return ResponseEntity.created(URI.create("/api/v1/billing/bills/" + bill.billId())).body(bill);
     }
 
+    /** The day's OPD visits (default today), unbilled first; {@code q}: UHID, name or token. */
+    @GetMapping("/opd-visits")
+    @PreAuthorize(Roles.OPD_BILLING)
+    public List<OpdBillingService.VisitRow> opdVisits(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
+            @RequestParam(required = false) String q) {
+        return opd.visits(date, q);
+    }
+
+    /** What the slip would charge (registration validity, consultation by visit type, orders, extras). */
+    @PostMapping("/opd-slips/preview")
+    @PreAuthorize(Roles.OPD_BILLING)
+    public OpdBillingService.SlipPreview previewOpdSlip(@Valid @RequestBody Requests.OpdSlipPreviewRequest request) {
+        return opd.preview(request.visitId(), request.tariffPlanCode(), request.items());
+    }
+
     // ------------------------------------------------------------------ IPD
 
     /** The pharmacy's GST invoice for a dispense (and the payment taken at the counter). */
@@ -182,6 +198,27 @@ public class BillingController {
     @PreAuthorize(Roles.IPD_BILLING)
     public BillView removeLine(@PathVariable UUID billId, @PathVariable UUID lineId) {
         return ipd.removeLine(billId, lineId);
+    }
+
+    /** An administrator's discount on one line of an open bill (recorded with the approver). */
+    @PostMapping("/bills/{billId}/lines/{lineId}/discount")
+    @PreAuthorize(Roles.SUPERVISOR)
+    public BillView discountLine(@PathVariable UUID billId, @PathVariable UUID lineId,
+                                 @Valid @RequestBody Requests.DiscountRequest request) {
+        return ipd.discountLine(billId, lineId, request.amount());
+    }
+
+    /** Applies a fixed-price package to an open IPD bill. */
+    @PostMapping("/bills/{billId}/packages")
+    @PreAuthorize(Roles.IPD_BILLING)
+    public BillView applyPackage(@PathVariable UUID billId, @Valid @RequestBody Requests.ApplyPackageRequest request) {
+        return ipd.applyPackage(billId, request.packageCode(), request.startsOn());
+    }
+
+    @DeleteMapping("/bills/{billId}/packages/{billPackageId}")
+    @PreAuthorize(Roles.IPD_BILLING)
+    public BillView removePackage(@PathVariable UUID billId, @PathVariable UUID billPackageId) {
+        return ipd.removePackage(billId, billPackageId);
     }
 
     /** Settlement of the balance due, or refund of a credit, on a final bill. */

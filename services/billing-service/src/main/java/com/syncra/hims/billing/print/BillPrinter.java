@@ -88,6 +88,7 @@ public class BillPrinter {
         int index = 1;
         for (BillView.Line l : bill.lines()) {
             html.append("<tr><td>").append(index++).append("</td><td>").append(e(l.description()))
+                    .append(l.coveredBy() == null ? "" : "<div class=\"muted\">Included in " + e(l.coveredBy()) + "</div>")
                     .append("</td><td>").append(e(l.sacCode())).append("</td><td>").append(l.serviceDate().format(DATE))
                     .append("</td><td class=\"n\">").append(qty(l.quantity())).append("</td><td class=\"n\">")
                     .append(money(l.unitPrice())).append("</td><td class=\"n\">").append(money(l.grossAmount()))
@@ -111,6 +112,15 @@ public class BillPrinter {
         html.append("<tr class=\"grand\"><td>").append(t.balanceDue().signum() < 0 ? "Refund due" : "Balance due")
                 .append("</td><td class=\"n\">Rs ").append(money(t.balanceDue().abs())).append("</td></tr></table>");
         html.append("<p><b>In words:</b> ").append(e(AmountInWords.rupees(t.payable()))).append("</p>");
+        BillView.Insurance cover = bill.insurance();
+        if (cover != null && cover.payerShare().signum() > 0) {
+            html.append("<table class=\"totals\">");
+            html.append("<tr><td>").append(e(cover.payerName())).append(" (claim ").append(e(cover.claimNumber()))
+                    .append(", ").append(e(cover.status().toLowerCase())).append(")</td><td class=\"n\">")
+                    .append(money(cover.payerShare())).append("</td></tr>");
+            html.append("<tr class=\"grand\"><td>Payable by the patient</td><td class=\"n\">Rs ")
+                    .append(money(cover.patientShare())).append("</td></tr></table>");
+        }
 
         if (!bill.receipts().isEmpty()) {
             html.append("<table><thead><tr><th>Receipt</th><th>Type</th><th>Mode</th><th>Reference</th><th>Date</th>")

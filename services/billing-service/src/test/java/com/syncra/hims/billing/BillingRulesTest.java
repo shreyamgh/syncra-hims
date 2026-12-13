@@ -95,4 +95,26 @@ class BillingRulesTest {
         assertThat(AmountInWords.grouped(new BigDecimal("100000"))).isEqualTo("1,00,000.00");
         assertThat(AmountInWords.grouped(new BigDecimal("-6200"))).isEqualTo("-6,200.00");
     }
+
+    @Test
+    void aPackageCoversDaysInsideItsWindowAndUnitsUpToItsAllowance() {
+        UUID applied = UUID.randomUUID();
+        com.syncra.hims.billing.bill.PackageCoverage coverage = new com.syncra.hims.billing.bill.PackageCoverage(List.of(
+                new com.syncra.hims.billing.packages.PackageRepository.Applied(applied, UUID.randomUUID(), "PKG-NVD",
+                        "Normal Delivery Package", LocalDate.of(2026, 10, 10), LocalDate.of(2026, 10, 12), List.of(
+                        new com.syncra.hims.billing.packages.PackageRepository.Inclusion("BED-DAY", "Bed", "BED", null),
+                        new com.syncra.hims.billing.packages.PackageRepository.Inclusion("VIS-IPD", "Visit", "DOCTOR_VISIT",
+                                new BigDecimal("2"))))));
+
+        // A stay from the 9th to the 14th: one day before, three inside, two after the package.
+        assertThat(coverage.runs("BED-DAY", LocalDate.of(2026, 10, 9), LocalDate.of(2026, 10, 14)))
+                .extracting(r -> r.days() + (r.coveredBy() == null ? " charged" : " covered"))
+                .containsExactly("1 charged", "3 covered", "2 charged");
+        assertThat(coverage.take("VIS-IPD", LocalDate.of(2026, 10, 11), BigDecimal.ONE)).contains(applied);
+        assertThat(coverage.take("VIS-IPD", LocalDate.of(2026, 10, 15), BigDecimal.ONE)).isEmpty();
+        assertThat(coverage.take("VIS-IPD", LocalDate.of(2026, 10, 12), new BigDecimal("2"))).isEmpty();
+        assertThat(coverage.take("VIS-IPD", LocalDate.of(2026, 10, 12), BigDecimal.ONE)).contains(applied);
+        assertThat(coverage.take("VIS-IPD", LocalDate.of(2026, 10, 12), BigDecimal.ONE)).isEmpty();
+        assertThat(coverage.take("LAB-LFT", LocalDate.of(2026, 10, 11), BigDecimal.ONE)).isEmpty();
+    }
 }

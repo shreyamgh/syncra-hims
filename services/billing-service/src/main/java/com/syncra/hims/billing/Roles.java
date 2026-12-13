@@ -18,7 +18,13 @@ public final class Roles {
     /** Bill what the pharmacy dispensed, and take the money at the pharmacy counter. */
     public static final String PHARMACY_SALES = "hasAnyRole('PHARMACIST','BILLING_CLERK','ADMINISTRATOR')";
 
-    /** Discounts, cancellations and voids. */
+    /** Capture patients' insurance policies and scheme cards (at registration or the counter). */
+    public static final String POLICY = CASHIER;
+
+    /** Pre-authorisations and claims, from opening to settlement. */
+    public static final String CLAIMS = IPD_BILLING;
+
+    /** Discounts, cancellations and voids; the package and payer masters. */
     public static final String SUPERVISOR = "hasRole('ADMINISTRATOR')";
 
     public static final String DISCOUNT_APPROVER_ROLE = "ADMINISTRATOR";

@@ -133,21 +133,62 @@ public class CareContext {
                 .list();
     }
 
-    /** Whether the patient paid a registration fee on or after {@code since} (bill not cancelled). */
-    public boolean registrationPaidSince(UUID patientId, LocalDate since) {
-        return jdbc.sql("""
-                SELECT EXISTS (
-                    SELECT 1 FROM billing.bill_item AS i
-                    JOIN billing.bill AS b ON b.id = i.bill_id
-                    JOIN billing.service AS s ON s.id = i.service_id
-                    WHERE b.patient_id = :patient AND s.code = 'REG-OPD' AND b.status <> 'CANCELLED'
-                      AND i.service_date >= :since)
-                """)
-                .param("patient", patientId).param("since", since).query(Boolean.class).single();
+    public record VisitOnDay(UUID visitId, int tokenNumber, LocalDate visitDate, String department, String visitType,
+                             String queueStatus, String uhid, String patientName, String gender, LocalDate dateOfBirth,
+                             UUID billId, String billNumber) {
     }
 
-    static Instant instant(ResultSet rs, String column) throws SQLException {
+    /**
+     * The day's OPD visits for the billing counter, unbilled first; {@code query} matches the
+     * UHID, the name or the token number.
+     */
+    public List<VisitOnDay> visitsOn(LocalDate date, String query) {
+        String q = query == null || query.isBlank() ? null : query.trim();
+        return jdbc.sql("""
+                SELECT v.id, v.token_number, v.visit_date, d.name AS department, v.visit_type, v.queue_status, p.uhid,
+                       p.full_name, p.gender, p.date_of_birth, slip.id AS bill_id, slip.number AS bill_number
+                FROM opd.visit AS v
+                JOIN patient.patient AS p ON p.id = v.patient_id
+                JOIN core.department AS d ON d.id = v.department_id
+                LEFT JOIN LATERAL (
+                    SELECT b.id, coalesce(b.bill_number, b.status) AS number
+                    FROM billing.bill_item AS i JOIN billing.bill AS b ON b.id = i.bill_id
+                    WHERE i.source_type = 'OPD_VISIT' AND i.source_id = v.id AND b.status <> 'CANCELLED'
+                    LIMIT 1) AS slip ON true
+                WHERE v.visit_date = :date
+                  AND (CAST(:q AS text) IS NULL OR p.uhid ILIKE '%' || CAST(:q AS text) || '%'
+                       OR p.full_name ILIKE '%' || CAST(:q AS text) || '%' OR v.token_number::text = CAST(:q AS text))
+                ORDER BY slip.id IS NOT NULL, v.queue_status = 'CANCELLED', d.name, v.token_number
+                LIMIT 300
+                """)
+                .param("date", date).param("q", q)
+                .query((rs, n) -> new VisitOnDay(rs.getObject("id", UUID.class), rs.getInt("token_number"),
+                        rs.getObject("visit_date", LocalDate.class), rs.getString("department"),
+                        rs.getString("visit_type"), rs.getString("queue_status"), rs.getString("uhid"),
+                        rs.getString("full_name"), rs.getString("gender").trim(),
+                        rs.getObject("date_of_birth", LocalDate.class), rs.getObject("bill_id", UUID.class),
+                        rs.getString("bill_number")))
+                .list();
+    }
+
+    /** The last day the patient was charged a registration fee (bill not cancelled). */
+    public Optional<LocalDate> lastRegistrationPaidOn(UUID patientId) {
+        return jdbc.sql("""
+                SELECT max(i.service_date) FROM billing.bill_item AS i
+                JOIN billing.bill AS b ON b.id = i.bill_id
+                JOIN billing.service AS s ON s.id = i.service_id
+                WHERE b.patient_id = :patient AND s.code = 'REG-OPD' AND b.status <> 'CANCELLED'
+                """)
+                .param("patient", patientId).query(LocalDate.class).list().stream()
+                .filter(java.util.Objects::nonNull).findFirst();
+    }
+
+    public static Instant instant(ResultSet rs, String column) throws SQLException {
         OffsetDateTime value = rs.getObject(column, OffsetDateTime.class);
         return value == null ? null : value.toInstant();
+    }
+
+    public static OffsetDateTime utc(Instant instant) {
+        return instant == null ? null : instant.atOffset(java.time.ZoneOffset.UTC);
     }
 }

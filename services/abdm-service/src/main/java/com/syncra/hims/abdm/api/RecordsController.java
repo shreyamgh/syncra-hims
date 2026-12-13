@@ -78,7 +78,10 @@ public class RecordsController {
                 .orElseThrow(() -> ApiException.notFound("Encounter", encounterId));
         CareContext context = careContexts.forPatient(record.patient().id()).stream()
                 .filter(c -> c.encounterId().equals(encounterId)).findFirst().orElse(null);
-        return new EncounterRecords(encounterId, record.patient().id(), records.available(record), context);
+        Set<HiType> available = records.available(record);
+        audit.record(Action.READ, "fhir_record_list", encounterId, record.patient().id(),
+                Map.of("available", available.stream().map(HiType::code).sorted().toList()));
+        return new EncounterRecords(encounterId, record.patient().id(), available, context);
     }
 
     @GetMapping("/encounters/{encounterId}/records/{hiType}")

@@ -1,31 +1,30 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Patient } from '../../api/frontoffice';
 import type { Session } from '../../auth/session';
+import { openInBilling } from '../../emr/billingFocus';
 import type { DeskId } from '../../emr/diagnostics';
 import { DeskHeader, type Notice } from '../DeskHeader';
 import { AdmissionsPanel } from './AdmissionsPanel';
-import { BillingPanel } from './BillingPanel';
 import { OpdQueuePanel } from './OpdQueuePanel';
 import { PatientsPanel } from './PatientsPanel';
 
-type Tab = 'patients' | 'queue' | 'admissions' | 'billing';
+type Tab = 'patients' | 'queue' | 'admissions';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'patients', label: 'Patients & OPD' },
   { id: 'queue', label: 'OPD queue' },
   { id: 'admissions', label: 'Admissions & beds' },
-  { id: 'billing', label: 'Billing' },
 ];
 
 /**
  * The front office: registration, ABHA and the OPD counter, the live OPD queue, the bed board and
- * admissions, and billing. Each tab stays mounted, so work in progress survives switching (Alt+1..4).
+ * admissions. Each tab stays mounted, so work in progress survives switching (Alt+1..3). Bills open
+ * on the billing counter desk.
  */
 export function FrontOffice({ session, onDeskChange }: { session: Session; onDeskChange?(desk: DeskId): void }) {
   const has = (...roles: string[]) => roles.some((r) => session.roles.includes(r));
   const [tab, setTab] = useState<Tab>('patients');
   const [notice, setNotice] = useState<Notice | null>(null);
   const [admitFor, setAdmitFor] = useState<Patient | null>(null);
-  const [billFocus, setBillFocus] = useState<{ admissionId?: string; uhid?: string } | null>(null);
   const report = useCallback((error: unknown) => {
     setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Something went wrong' });
   }, []);
@@ -33,7 +32,7 @@ export function FrontOffice({ session, onDeskChange }: { session: Session; onDes
   // Tab shortcuts work wherever the focus is (after a click it is often on the page itself).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const i = e.altKey ? ['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(e.code) : -1;
+      const i = e.altKey ? ['Digit1', 'Digit2', 'Digit3'].indexOf(e.code) : -1;
       if (i >= 0) {
         e.preventDefault();
         setTab(TABS[i]!.id);
@@ -58,7 +57,7 @@ export function FrontOffice({ session, onDeskChange }: { session: Session; onDes
         <PatientsPanel canRegister={has('RECEPTIONIST', 'ADMINISTRATOR')} canCollect={has('RECEPTIONIST', 'BILLING_CLERK', 'ADMINISTRATOR')}
           onError={report} onDone={done}
           onAdmit={(p) => { setAdmitFor(p); setTab('admissions'); }}
-          onBills={(uhid) => { setBillFocus({ uhid }); setTab('billing'); }} />
+          onBills={(uhid) => { openInBilling({ uhid }); onDeskChange?.('billing'); }} />
       </div>
       <div role="tabpanel" aria-label="queue" className={tab === 'queue' ? 'flex min-h-0 flex-1' : 'hidden'}>
         {/* Mounted only while open: it polls the queue, and every read is audited. */}
@@ -67,11 +66,7 @@ export function FrontOffice({ session, onDeskChange }: { session: Session; onDes
       <div role="tabpanel" aria-label="admissions" className={tab === 'admissions' ? 'flex min-h-0 flex-1' : 'hidden'}>
         <AdmissionsPanel admitFor={admitFor} onAdmitDone={() => setAdmitFor(null)} canAdmit={has('RECEPTIONIST', 'ADMINISTRATOR')}
           canDischarge={has('ADMINISTRATOR')} onError={report} onDone={done}
-          onOpenBill={(admissionId) => { setBillFocus({ admissionId }); setTab('billing'); }} />
-      </div>
-      <div role="tabpanel" aria-label="billing" className={tab === 'billing' ? 'flex min-h-0 flex-1' : 'hidden'}>
-        <BillingPanel focus={billFocus} canIpdBill={has('BILLING_CLERK', 'ADMINISTRATOR')} canCollect={has('RECEPTIONIST', 'BILLING_CLERK', 'ADMINISTRATOR')}
-          onError={report} onDone={done} />
+          onOpenBill={(admissionId) => { openInBilling({ admissionId }); onDeskChange?.('billing'); }} />
       </div>
     </div>
   );

@@ -57,6 +57,12 @@ DECLARE
     v_ward_gf  uuid;
     v_bed_gf   uuid;
     v_indent   pharmacy.ward_indent%ROWTYPE;
+    v_pkg      uuid;
+    v_bp       uuid;
+    v_payer    uuid;
+    v_policy   uuid;
+    v_policy2  uuid;
+    v_claim    billing.claim%ROWTYPE;
 BEGIN
     ---------------------------------------------------------------- reference data
     SELECT count(*) INTO v_count FROM ipd.bed WHERE is_active;
@@ -612,6 +618,182 @@ BEGIN
     UPDATE pharmacy.ward_indent SET status = 'CANCELLED', cancelled_at = now(), cancel_reason = 'Raised twice'
     WHERE id = v_indent.id;
     RAISE NOTICE 'PASS  a cancelled indent records why';
+
+    ---------------------------------------------------------------- packages, policies and claims
+    SELECT pk.service_id INTO v_pkg FROM billing.package AS pk JOIN billing.service AS s ON s.id = pk.service_id
+    WHERE s.code = 'PKG-NVD';
+    ASSERT v_pkg IS NOT NULL, 'seeded package PKG-NVD missing';
+    SELECT count(*) INTO v_count FROM billing.tariff_rate AS r JOIN billing.tariff_plan AS tp ON tp.id = r.tariff_plan_id
+    WHERE r.service_id = v_pkg AND tp.code IN ('GENERAL', 'CGHS', 'PMJAY');
+    ASSERT v_count = 3, format('package priced under %s of 3 plans', v_count);
+    SELECT count(*) INTO v_count FROM billing.tariff_rate AS r JOIN billing.tariff_plan AS tp ON tp.id = r.tariff_plan_id
+    WHERE tp.code = 'GENERAL' AND NOT EXISTS (
+        SELECT 1 FROM billing.tariff_rate AS x JOIN billing.tariff_plan AS xp ON xp.id = x.tariff_plan_id
+        WHERE xp.code IN ('CGHS', 'PMJAY') AND x.service_id = r.service_id AND x.bed_category = r.bed_category
+        GROUP BY x.service_id HAVING count(*) = 2);
+    ASSERT v_count = 0, format('%s general rates have no CGHS / PM-JAY rate', v_count);
+    RAISE NOTICE 'PASS  CGHS and PM-JAY plans price every service, packages included';
+
+    BEGIN
+        INSERT INTO billing.package (service_id, validity_days, inclusions) VALUES (v_svc_cbc, 1, 'smoke');
+        RAISE EXCEPTION 'FAIL: a lab test made into a package';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    BEGIN
+        INSERT INTO billing.package_service (package_id, service_id) VALUES (v_pkg, v_pkg);
+        RAISE EXCEPTION 'FAIL: a package included in a package';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        RAISE NOTICE 'PASS  a package is a PACKAGE service and cannot include another package';
+    END;
+
+    -- An IPD bill with the package applied: lines it covers are free
+    INSERT INTO billing.bill (bill_type, patient_id, encounter_id, admission_id, tariff_plan_id, status)
+    VALUES ('IPD', v_p1.id, v_e3, v_a1.id, v_plan, 'INTERIM') RETURNING * INTO v_bill;
+    INSERT INTO billing.bill_package (bill_id, package_id, starts_on, ends_on, applied_by)
+    VALUES (v_bill.id, v_pkg, core.ist_today() - 2, core.ist_today(), 'smoke') RETURNING id INTO v_bp;
+    INSERT INTO billing.bill_item (bill_id, service_id, description, quantity, unit_price, source_type, source_id)
+    VALUES (v_bill.id, v_pkg, 'Normal Delivery Package', 1, 18000, 'PACKAGE', v_bp);
+    INSERT INTO billing.bill_item (bill_id, service_id, description, quantity, unit_price, covered_by)
+    VALUES (v_bill.id, v_svc_bed, 'Bed charges (in the package)', 2, 0, v_bp);
+    BEGIN
+        INSERT INTO billing.bill_item (bill_id, service_id, description, quantity, unit_price, covered_by)
+        VALUES (v_bill.id, v_svc_cbc, 'Complete Blood Count (in the package)', 1, 300, v_bp);
+        RAISE EXCEPTION 'FAIL: a line in a package was charged';
+    EXCEPTION WHEN check_violation THEN
+        RAISE NOTICE 'PASS  lines included in a package are free';
+    END;
+    BEGIN
+        INSERT INTO billing.bill (bill_type, patient_id, encounter_id, tariff_plan_id)
+        VALUES ('OPD', v_p2.id, v_e2, v_plan) RETURNING id INTO v_tmp;
+        INSERT INTO billing.bill_package (bill_id, package_id, starts_on, ends_on, applied_by)
+        VALUES (v_tmp, v_pkg, core.ist_today(), core.ist_today(), 'smoke');
+        RAISE EXCEPTION 'FAIL: a package applied to an OPD slip';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        RAISE NOTICE 'PASS  packages apply to in-patient bills';
+    END;
+    UPDATE billing.bill SET status = 'FINAL', finalized_by = 'smoke' WHERE id = v_bill.id;
+    SELECT * INTO v_bill FROM billing.bill WHERE id = v_bill.id;
+    ASSERT v_bill.payable_amount = 18000 AND v_bill.bill_number ~ '^IPB/[0-9]{2}-[0-9]{2}/[0-9]{6}$',
+        format('package bill %s payable %s', v_bill.bill_number, v_bill.payable_amount);
+    BEGIN
+        DELETE FROM billing.bill_package WHERE id = v_bp;
+        RAISE EXCEPTION 'FAIL: package removed from a final bill';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        RAISE NOTICE 'PASS  bill % (Rs % package) is final: its packages are locked', v_bill.bill_number, v_bill.payable_amount;
+    END;
+
+    -- Scheme cards: never an Aadhaar number
+    SELECT id INTO v_payer FROM billing.payer WHERE code = 'PMJAY';
+    BEGIN
+        INSERT INTO billing.patient_policy (patient_id, payer_id, policy_number, created_by)
+        VALUES (v_p1.id, v_payer, '123456789012', 'smoke');
+        RAISE EXCEPTION 'FAIL: a 12-digit (Aadhaar-like) number stored as a card number';
+    EXCEPTION WHEN check_violation THEN
+        RAISE NOTICE 'PASS  a beneficiary card number is never an Aadhaar number';
+    END;
+    INSERT INTO billing.patient_policy (patient_id, payer_id, policy_number, member_id, valid_from, valid_to, created_by)
+    VALUES (v_p1.id, v_payer, 'PMJ-SMOKE-01', 'M1', core.ist_today() - 365, core.ist_today() + 365, 'smoke')
+    RETURNING id INTO v_policy;
+    INSERT INTO billing.patient_policy (patient_id, payer_id, policy_number, relation, holder_name, created_by)
+    VALUES (v_p2.id, v_payer, 'PMJ-SMOKE-02', 'SPOUSE', 'Smoke Holder', 'smoke') RETURNING id INTO v_policy2;
+
+    -- Claims: the patient's own policy, a strict lifecycle, settled by the payer's receipt
+    BEGIN
+        INSERT INTO billing.claim (policy_id, patient_id, admission_id, created_by)
+        VALUES (v_policy2, v_p1.id, v_a1.id, 'smoke');
+        RAISE EXCEPTION 'FAIL: claim on another patient''s card';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        RAISE NOTICE 'PASS  a claim uses the patient''s own policy';
+    END;
+    INSERT INTO billing.claim (policy_id, patient_id, admission_id, preauth_number, preauth_amount, created_by)
+    VALUES (v_policy, v_p1.id, v_a1.id, 'PA-SMOKE-1', 15000, 'smoke') RETURNING * INTO v_claim;
+    ASSERT v_claim.claim_number ~ '^CLM/[0-9]{2}-[0-9]{2}/[0-9]{6}$', 'claim number ' || v_claim.claim_number;
+    BEGIN
+        UPDATE billing.claim SET status = 'APPROVED', claimed_amount = 1, approved_amount = 1, decided_at = now(),
+               bill_id = v_bill.id, submitted_at = now()
+        WHERE id = v_claim.id;
+        RAISE EXCEPTION 'FAIL: claim approved before it was submitted';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        RAISE NOTICE 'PASS  claim % is submitted before the payer decides', v_claim.claim_number;
+    END;
+    BEGIN
+        UPDATE billing.claim SET status = 'SUBMITTED', bill_id = v_bill.id, claimed_amount = 99999, submitted_at = now()
+        WHERE id = v_claim.id;
+        RAISE EXCEPTION 'FAIL: claim for more than the bill';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        RAISE NOTICE 'PASS  a claim is at most the final bill';
+    END;
+    UPDATE billing.claim SET status = 'SUBMITTED', bill_id = v_bill.id, claimed_amount = 18000, submitted_at = now(),
+           updated_by = 'smoke-billing'
+    WHERE id = v_claim.id;
+    BEGIN
+        UPDATE billing.claim SET claimed_amount = 17000 WHERE id = v_claim.id;
+        RAISE EXCEPTION 'FAIL: submitted claim changed';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        RAISE NOTICE 'PASS  a submitted claim is locked';
+    END;
+    BEGIN
+        UPDATE billing.claim SET status = 'PARTIAL', approved_amount = 18000, decided_at = now() WHERE id = v_claim.id;
+        RAISE EXCEPTION 'FAIL: partial approval of the full amount';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    BEGIN
+        UPDATE billing.claim SET status = 'REJECTED', approved_amount = 0, decided_at = now() WHERE id = v_claim.id;
+        RAISE EXCEPTION 'FAIL: rejection without a reason';
+    EXCEPTION WHEN check_violation THEN
+        RAISE NOTICE 'PASS  a decision is consistent with its amounts (partial below the claim, rejection explained)';
+    END;
+    UPDATE billing.claim SET status = 'PARTIAL', approved_amount = 15000, decided_at = now(), payer_reference = 'TID-SMOKE',
+           updated_by = 'smoke-billing'
+    WHERE id = v_claim.id;
+
+    INSERT INTO billing.payment (patient_id, bill_id, payment_type, payment_mode, amount, received_by)
+    VALUES (v_p1.id, v_bill.id, 'SETTLEMENT', 'CASH', 3000, 'smoke') RETURNING * INTO v_pay;
+    BEGIN
+        UPDATE billing.claim SET status = 'SETTLED', settled_amount = 3000, settled_at = now(),
+               settlement_reference = 'UTR-SMOKE', payment_id = v_pay.id
+        WHERE id = v_claim.id;
+        RAISE EXCEPTION 'FAIL: claim settled by the patient''s cash';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    INSERT INTO billing.payment (patient_id, bill_id, payment_type, payment_mode, amount, reference_number, received_by)
+    VALUES (v_p1.id, v_bill.id, 'SETTLEMENT', 'GOVT_SCHEME', 15000, 'UTR-SMOKE', 'smoke') RETURNING * INTO v_pay;
+    UPDATE billing.claim SET status = 'SETTLED', settled_amount = 15000, settled_at = now(),
+           settlement_reference = 'UTR-SMOKE', payment_id = v_pay.id, updated_by = 'smoke-billing'
+    WHERE id = v_claim.id;
+    SELECT balance_due INTO v_amount FROM billing.v_bill_balance WHERE bill_id = v_bill.id;
+    ASSERT v_amount = 0, format('balance after patient share and settlement %s', v_amount);
+    RAISE NOTICE 'PASS  settled by the scheme''s receipt %; patient share and scheme share clear the bill', v_pay.receipt_number;
+
+    BEGIN
+        UPDATE billing.claim SET remarks = 'reopened' WHERE id = v_claim.id;
+        RAISE EXCEPTION 'FAIL: settled claim changed';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        NULL;
+    END;
+    BEGIN
+        DELETE FROM billing.claim WHERE id = v_claim.id;
+        RAISE EXCEPTION 'FAIL: claim deleted';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        RAISE NOTICE 'PASS  a settled claim is closed and claims are never deleted';
+    END;
+    BEGIN
+        INSERT INTO billing.claim (policy_id, patient_id, admission_id, created_by)
+        VALUES (v_policy, v_p1.id, v_a1.id, 'smoke');
+        RAISE EXCEPTION 'FAIL: second live claim on the same stay and card';
+    EXCEPTION WHEN unique_violation THEN
+        RAISE NOTICE 'PASS  one live claim per stay and card';
+    END;
+    SELECT count(*) INTO v_count FROM audit.event_log
+    WHERE entity_type = 'claim' AND entity_id = v_claim.claim_number AND patient_id = v_p1.id;
+    ASSERT v_count = 4, format('claim audited %s times (expected create, submit, decide, settle)', v_count);
+    SELECT count(*) INTO v_count FROM audit.event_log
+    WHERE entity_type = 'patient_policy' AND patient_id IN (v_p1.id, v_p2.id) AND details->>'payer' = 'PMJAY';
+    ASSERT v_count = 2, format('policies audited %s times', v_count);
+    RAISE NOTICE 'PASS  claims and policies are audited by trigger';
 
     ---------------------------------------------------------------- CDSS alerts
     BEGIN

@@ -440,6 +440,85 @@ class HipMilestoneTwoTest extends AbdmTestSupport {
         assertThat(medication.getBatch().getLotNumber()).isEqualTo(batchNumber);
     }
 
+    @Test
+    void anInsuredInpatientBillIsSharedAsAnInvoiceNamingThePayer() throws Exception {
+        UUID patient = patient("Lakshmi", "F", 1990);
+        Instant admitted = Instant.parse("2026-11-15T05:00:00Z");
+        UUID encounter = jdbc.sql("""
+                INSERT INTO clinical.encounter (patient_id, encounter_type, department_id, started_at)
+                SELECT :p, 'IPD', id, :at FROM core.department WHERE code = 'OBGY' RETURNING id
+                """).param("p", patient).param("at", utc(admitted)).query(UUID.class).single();
+        UUID admission = jdbc.sql("""
+                INSERT INTO ipd.admission (encounter_id, patient_id, department_id, admitting_doctor_id, admission_type,
+                                           admitted_at, tariff_plan_id)
+                SELECT :e, :p, d.id, :doctor, 'MATERNITY', :at, tp.id
+                FROM core.department d, billing.tariff_plan tp WHERE d.code = 'OBGY' AND tp.code = 'PMJAY' RETURNING id
+                """).param("e", encounter).param("p", patient).param("doctor", doctor()).param("at", utc(admitted))
+                .query(UUID.class).single();
+        UUID bill = jdbc.sql("""
+                INSERT INTO billing.bill (bill_type, patient_id, encounter_id, admission_id, tariff_plan_id, status)
+                SELECT 'IPD', :p, :e, :a, id, 'INTERIM' FROM billing.tariff_plan WHERE code = 'PMJAY' RETURNING id
+                """).param("p", patient).param("e", encounter).param("a", admission).query(UUID.class).single();
+        UUID applied = jdbc.sql("""
+                INSERT INTO billing.bill_package (bill_id, package_id, starts_on, ends_on, applied_by)
+                SELECT :b, id, DATE '2026-11-15', DATE '2026-11-17', 'test' FROM billing.service WHERE code = 'PKG-NVD'
+                RETURNING id
+                """).param("b", bill).query(UUID.class).single();
+        jdbc.sql("""
+                INSERT INTO billing.bill_item (bill_id, service_id, description, service_date, quantity, unit_price,
+                                               source_type, source_id)
+                SELECT :b, id, 'Normal Delivery Package (15 Nov – 17 Nov)', DATE '2026-11-15', 1, 12600, 'PACKAGE', :pkg
+                FROM billing.service WHERE code = 'PKG-NVD'
+                """).param("b", bill).param("pkg", applied).update();
+        jdbc.sql("""
+                INSERT INTO billing.bill_item (bill_id, service_id, description, service_date, quantity, unit_price, covered_by)
+                SELECT :b, id, 'Bed charges — GFW-02, General (15 Nov – 17 Nov)', DATE '2026-11-15', 3, 0, :pkg
+                FROM billing.service WHERE code = 'BED-DAY'
+                """).param("b", bill).param("pkg", applied).update();
+        jdbc.sql("UPDATE billing.bill SET status = 'FINAL', finalized_by = 'test' WHERE id = :id").param("id", bill).update();
+
+        UUID policy = jdbc.sql("""
+                INSERT INTO billing.patient_policy (patient_id, payer_id, policy_number, created_by)
+                SELECT :p, id, 'PMJHIP01', 'test' FROM billing.payer WHERE code = 'PMJAY' RETURNING id
+                """).param("p", patient).query(UUID.class).single();
+        UUID claim = jdbc.sql("""
+                INSERT INTO billing.claim (policy_id, patient_id, admission_id, preauth_number, created_by)
+                VALUES (:policy, :p, :a, 'PA-HIP-1', 'test') RETURNING id
+                """).param("policy", policy).param("p", patient).param("a", admission).query(UUID.class).single();
+        jdbc.sql("""
+                UPDATE billing.claim SET status = 'SUBMITTED', bill_id = :b, claimed_amount = 12600, submitted_at = now()
+                WHERE id = :id
+                """).param("b", bill).param("id", claim).update();
+        jdbc.sql("UPDATE billing.claim SET status = 'APPROVED', approved_amount = 12600, decided_at = now() WHERE id = :id")
+                .param("id", claim).update();
+        String claimNumber = jdbc.sql("SELECT claim_number FROM billing.claim WHERE id = :id").param("id", claim)
+                .query(String.class).single();
+
+        assertThat(body(perform(get("/api/v1/abdm/encounters/" + encounter + "/records"), DOCTOR).andExpect(status().isOk()))
+                .get("available").toString()).contains("Invoice");
+        Bundle record = record(encounter, "Invoice");
+        org.hl7.fhir.r4.model.Invoice invoice = record.getEntry().stream().map(Bundle.BundleEntryComponent::getResource)
+                .filter(org.hl7.fhir.r4.model.Invoice.class::isInstance).map(org.hl7.fhir.r4.model.Invoice.class::cast)
+                .findFirst().orElseThrow();
+        assertThat(invoice.getIdentifierFirstRep().getValue()).startsWith("IPB/");
+        assertThat(invoice.getStatus()).isEqualTo(org.hl7.fhir.r4.model.Invoice.InvoiceStatus.ISSUED);
+        assertThat(invoice.getTotalGross().getValue()).isEqualByComparingTo("12600");
+        assertThat(invoice.getPaymentTerms()).isEqualTo("Ayushman Bharat PM-JAY (National Health Authority) (claim "
+                + claimNumber + ", approved): ₹12600.00. Payable by the patient: ₹0.00.");
+        assertThat(record.getEntry().stream().map(Bundle.BundleEntryComponent::getResource)
+                .filter(org.hl7.fhir.r4.model.ChargeItem.class::isInstance).map(org.hl7.fhir.r4.model.ChargeItem.class::cast)
+                .filter(ci -> !ci.getNote().isEmpty()).map(ci -> ci.getNoteFirstRep().getText()))
+                .containsExactly("Included in Normal Delivery Package (no separate charge)");
+        assertThat(jdbc.sql("""
+                SELECT count(*) FROM audit.event_log WHERE action = 'EXPORT' AND entity_type = 'fhir_document'
+                  AND entity_id = :e AND patient_id = :p AND details->>'hiType' = 'Invoice'
+                """).param("e", encounter.toString()).param("p", patient).query(Integer.class).single()).isEqualTo(1);
+        assertThat(jdbc.sql("""
+                SELECT count(*) FROM audit.event_log WHERE action = 'READ' AND entity_type = 'fhir_record_list'
+                  AND entity_id = :e AND patient_id = :p
+                """).param("e", encounter.toString()).param("p", patient).query(Integer.class).single()).isEqualTo(1);
+    }
+
     private Bundle record(UUID encounter, String type) throws Exception {
         String json = perform(get("/api/v1/abdm/encounters/" + encounter + "/records/" + type), DOCTOR)
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);

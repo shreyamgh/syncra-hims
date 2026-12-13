@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Admission, Bill, BoardEntry } from '../../api/frontoffice';
 import type { Session } from '../../auth/session';
 import { daysAdmitted, emptyRegistration, registrationProblems } from '../../emr/frontoffice';
+import { takeBillingFocus } from '../../emr/billingFocus';
 import { FrontOffice } from './FrontOffice';
 
 const RECEPTION: Session = { token: 't', subject: 'dev.reception', roles: ['RECEPTIONIST'], expiresAt: Date.now() + 3_600_000 };
@@ -218,31 +219,16 @@ describe('Front office', () => {
     });
   });
 
-  it("works an in-patient's bill: adds a service from the rate card and takes an advance", async () => {
+  it("hands an in-patient's bill to the billing counter", async () => {
     const user = userEvent.setup();
-    render(<FrontOffice session={CLERK} />);
-    await user.click(screen.getByRole('tab', { name: 'Billing' }));
-    const inpatients = await screen.findByRole('list', { name: 'In-patients' });
-    await user.click(await within(inpatients).findByRole('button', { name: /Ravi Kumar/ }));
-    const bill = await screen.findByRole('region', { name: 'Bill' });
-    expect(await within(bill).findByText('Bed Charges (General)')).toBeInTheDocument();
-    // Automatic lines (bed-days) cannot be removed by hand.
-    expect(within(bill).queryByRole('button', { name: 'Remove Bed Charges (General)' })).not.toBeInTheDocument();
-
-    const add = within(bill).getByRole('group', { name: 'Add a service' });
-    // Bed, nursing and consultation charges come from the census, not from this list.
-    expect(within(add).getAllByRole('option').map((o) => o.textContent)).toEqual(['Choose…', 'Complete Blood Count · ₹300.00']);
-    await user.selectOptions(within(add).getByRole('combobox', { name: 'Add a service' }), 'LAB-CBC');
-    await user.click(within(add).getByRole('button', { name: 'Add' }));
-    await waitFor(() => expect(sent('POST', '/api/v1/billing/bills/b-ipd/lines')).toHaveLength(1));
-    expect(sent('POST', '/api/v1/billing/bills/b-ipd/lines')[0]!.body).toEqual({ serviceCode: 'LAB-CBC', quantity: 1 });
-    expect(await within(bill).findByRole('button', { name: 'Remove Complete Blood Count' })).toBeInTheDocument();
-
-    const payment = within(bill).getByRole('region', { name: 'Payment' });
-    await user.selectOptions(within(payment).getByRole('combobox', { name: 'Type' }), 'ADVANCE');
-    await user.type(within(payment).getByRole('textbox', { name: 'Amount (₹)' }), '5000');
-    await user.click(within(payment).getByRole('button', { name: 'Receive' }));
-    await waitFor(() => expect(sent('POST', '/api/v1/billing/admissions/adm-1/advances')).toHaveLength(1));
-    expect(sent('POST', '/api/v1/billing/admissions/adm-1/advances')[0]!.body).toEqual({ payment: { mode: 'CASH', amount: 5000 } });
+    const onDeskChange = vi.fn();
+    render(<FrontOffice session={CLERK} onDeskChange={onDeskChange} />);
+    expect(screen.queryByRole('tab', { name: 'Billing' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: 'Admissions & beds' }));
+    const board = screen.getByRole('region', { name: 'Bed board' });
+    await user.click(await within(board).findByRole('button', { name: 'Bed MW-03: Ravi Kumar' }));
+    await user.click(await screen.findByRole('button', { name: 'Open the bill' }));
+    expect(onDeskChange).toHaveBeenCalledWith('billing');
+    expect(takeBillingFocus()).toEqual({ admissionId: 'adm-1' });
   });
 });

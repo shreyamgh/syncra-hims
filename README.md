@@ -18,6 +18,7 @@ modelled on C-DAC's e-Sushrut architecture.
 | 9 | Pharmacy: stores, goods receipt, requisitions, FEFO dispensing, GST invoices, Schedule H1 register | **Done** |
 | 10 | ABDM Milestone 3 (this hospital as HIU) and all eight ABDM record types, with coded lab results | **Done** (simulated ABDM) |
 | 11 | Nursing station: 50-bed ward board and housekeeping, bedside charting and MAR, structured discharge summary, ward indents to the pharmacy | **Done** |
+| 12 | Billing & cash counter desk; fixed-price packages; CGHS / PM-JAY / insurance policies and claims; payer split in the FHIR Invoice | **Done** |
 
 **In the specification but not built yet:** operation theatre scheduling, the emergency
 department, insurance / TPA claims, a DICOM Modality Worklist for the scanners, Camunda
@@ -134,7 +135,7 @@ ranges and critical limits**. These are typical published values, not this labor
 The laboratory must replace them with its own validated, method-specific ranges
 (NABL / ISO 15189) before go-live, the same caution as the drug-safety knowledge base.
 
-`make test-db` runs 62 checks of these rules as the application's database user
+`make test-db` runs 77 checks of these rules as the application's database user
 and rolls everything back afterwards.
 
 ### How initialisation runs
@@ -379,8 +380,9 @@ or an unclear frequency, it says so instead of guessing.
 
 The same web app (`:3000`) opens the right desk for each sign-in: doctors get the Doctor
 Desk; lab technicians the **Laboratory**; radiographers and radiologists **Imaging**;
-receptionists and billing clerks the **Front office**; pharmacists the **Pharmacy**;
-administrators the **Administration** desk (and the front office). Nurses, doctors and
+receptionists and billing clerks the **Front office** and the **Billing counter**;
+pharmacists the **Pharmacy**; administrators the **Administration** desk (and the front
+office and billing counter). Nurses, doctors and
 administrators also get the **Nursing station**. Nurses get the Doctor Desk and the
 Laboratory too, where they collect samples, and switch between desks in the header. Each list refreshes on its own every 20–30 s.
 
@@ -461,14 +463,64 @@ with payment). It is issued and numbered at the counter:
   (`SYNCRA_HOSPITAL_NAME`, `_ADDRESS`, `_PHONE`, `_GSTIN` in `.env`), Indian digit
   grouping and the amount in words (lakh/crore). Draft and interim bills carry a watermark.
 
+**Fixed-price packages** (e.g. normal delivery, laparoscopic cholecystectomy; seeded at
+indicative prices). A package is a `PACKAGE` service priced in each tariff like any other.
+`billing.package` holds how many days it covers and what it includes and excludes.
+`billing.package_service` maps the services it covers, with an allowance where one applies
+(e.g. 3 consultant visits). Applied to an IPD bill (`POST /bills/{id}/packages`), the package
+is charged once. While it is valid, the services it covers are billed at nil
+(`bill_item.covered_by`; the database refuses a covered line that costs anything). Bed and
+nursing days are split at the edges of the package's window, the excess is charged as usual,
+and removing the package charges everything again. `GET /packages?plan=&bedCategory=` lists
+them priced under a tariff. Administrators create packages, edit what they cover and set new
+prices from a date (`POST /packages/{code}/prices`), so bills already priced keep theirs.
+
+**Schemes and insurance.**
+
+- **Payers.** The CGHS and PM-JAY schemes are seeded, each with its own tariff (indicative
+  rates: load the notified CGHS and PM-JAY HBP rates before go-live). Administrators add
+  insurers, TPAs and corporates.
+- **Cards and policies.** A patient's scheme cards and policies are captured at the counter.
+  A bare 12-digit number is refused, so an Aadhaar number is never stored.
+- **Claims** (`CLM/` numbers) follow the stay: DRAFT (pre-authorisation) → SUBMITTED (on the
+  final bill, at most its amount) → APPROVED / PARTIAL / REJECTED (with the reason) → SETTLED.
+  The payer's money is recorded as a receipt on the bill in mode `GOVT_SCHEME` or `INSURANCE`,
+  so the bill's balance stays the one the database computes.
+- **The patient's share.** While a claim is with the payer, the patient pays only their share
+  (409/422 `PAYER_SHARE` otherwise). The bill view and the printed bill show the payer's
+  share and the patient's.
+- **Database rules.** Triggers enforce the lifecycle (no skipped steps, no edits after
+  submission or decision, no deletes) and write every step to `audit.event_log`.
+
+Endpoints: `GET/POST /payers`, `GET/POST /patients/{uhid}/policies`,
+`GET /claims?status=&q=`, `POST /claims`, `PUT /claims/{id}` (If-Match),
+`POST /claims/{id}/submit | /decision | /settlement`.
+
+**Counter extras:** `GET /opd-visits?date=&q=` (the day's tokens, unbilled first);
+`POST /opd-slips/preview` (what a slip will charge, with the registration fee's validity);
+`POST /bills/{id}/lines/{lineId}/discount` (an administrator's discount, recorded with the
+approver).
+
 **Who can do what:**
 
-- Reception: OPD slips and payments.
-- Billing clerks: IPD bills.
+- Reception: OPD slips, payments and patients' cards.
+- Billing clerks: IPD bills, packages on bills, and claims.
 - Administrators: discounts (recorded as the approver), cancellations (only when no
-  money is held against the bill) and voiding receipts.
+  money is held against the bill, and never once a claim was made on it), voiding
+  receipts, and the package and payer masters.
 
 Every action, including printing, is written to the audit trail.
+
+**Billing counter desk** (receptionists, billing clerks, administrators; Alt+1..5):
+
+- **OPD billing:** the day's tokens, with each slip previewed before it is issued and the
+  money taken at once.
+- **IPD billing:** the running bill, with system lines locked and package inclusions shown.
+  Packages, desk services and advances are added here, and the claim is worked from the
+  stay. Finalise is offered once discharge has started.
+- **Bills & receipts:** settle, refund, void a receipt, cancel a bill, print preview and print.
+- **Claims:** the worklist.
+- **Packages & payers:** the two masters.
 
 **Shared library** (`libs/hims-common`): JWT re-validation, RFC 7807 errors,
 database-error translation that keeps patient data out of messages, request IDs,
@@ -500,7 +552,7 @@ Staff sign in with a username and password on the web app; the IAM Service
 ## Front office
 
 Receptionists, billing clerks and administrators get the **Front office** desk
-(keyboard-first: Alt+1..4 switch tabs, ↑/↓ and Enter pick a search result, Alt+R registers,
+(keyboard-first: Alt+1..3 switch tabs, ↑/↓ and Enter pick a search result, Alt+R registers,
 Alt+E edits the open patient, Ctrl+Enter issues the token):
 
 - **Patients & OPD**
@@ -532,8 +584,9 @@ Alt+E edits the open patient, Ctrl+Enter issues the token):
   ages or the reason for priority. Sign it in with a front-office or nursing account.
 - **Admissions & beds**: the 50-bed board by ward (available, occupied, reserved,
   cleaning, maintenance); admit a patient to a free bed; move a patient between beds.
-- **Billing**: interim IPD bills with charges added from the tariff, advances, final
-  bills and receipts. Bills print from `/print.html` (GST invoice or bill of supply).
+- **Bills** (on a patient) and **Open the bill** (on an admission) open the **Billing
+  counter** desk on that patient's bills or that stay's bill. Bills print from
+  `/print.html` (GST invoice or bill of supply).
 
 ## Nursing station
 
@@ -776,7 +829,7 @@ document from the encounter's record:
 | `DiagnosticReport` | lab reports with one Observation per reported value: LOINC code (seeded for every lab test and parameter), UCUM unit, reference range, interpretation (N, L, H, A; critical as LL or HH), effective at sample collection; imaging reports with their ImagingStudy |
 | `WellnessRecord` | every vitals reading of the encounter, in Vital Signs, Body Measurement and General Assessment sections (NRCES `ObservationVitalSigns`, `ObservationBodyMeasurement`, `ObservationGeneralAssessment`) |
 | `HealthDocumentRecord` | an inpatient stay's signed case notes (progress, procedure, nursing…) that no other record carries |
-| `Invoice` | the encounter's final bills: one Invoice each, a ChargeItem per line (NRCES billing codes), price components rate, MRP, discount, CGST and SGST, and for medicines the batch and expiry sold |
+| `Invoice` | the encounter's final bills: one Invoice each (`balanced` once paid in full), a ChargeItem per line (NRCES billing codes; lines included in a package say so), price components rate, MRP, discount, CGST and SGST, and for medicines the batch and expiry sold. A claimed bill names the payer (an Organization participant) and gives the payer's and the patient's share as its payment terms |
 
 ### Milestone 3: records from other hospitals (HIU)
 
@@ -817,11 +870,11 @@ make test-gateway   # 17 tests: auth, audience/expiry/signature, CB fallback, CO
 make test-patient   # 63 tests: domain rules, lab range flagging + API/EMR tests (registration and ETag edits, diagnoses, notes, orders, server-side result flags, critical-result call log, vaccinations, PACS index, CDSS at signing, MAR, structured discharge summary, bed released before discharge) against a real Postgres 16
 make test-iam       # 6 tests: password rules, sign-in, lockout, refresh rotation and reuse, administration
 make test-pharmacy  # 7 tests: goods receipt rules, FEFO requisition and dispensing, never expired stock, Schedule X, write-off, H1 register, ward indents (FEFO issue, shortage, decline, audit)
-make test-billing   # 15 tests: bed-day census, rounding, amount in words; OPD/IPD/payment/print API tests; pharmacy GST invoice at MRP
-make test-abdm      # 62 tests: Fidelius vs reference vectors, FHIR validation of all eight record types, coded lab values, structured discharge summary, ABHA OTP and Aadhaar enrolment, Scan & Share, HIP- and patient-initiated linking, consent, encrypted transfer, HIU consent and data push, callback auth
+make test-billing   # 20 tests: bed-day census, package coverage, rounding, amount in words; OPD/IPD/payment/print API tests; OPD slip preview; packages (inclusions, allowances, split bed-days, discounts); PM-JAY claim lifecycle and payer/patient split; package and payer masters; pharmacy GST invoice at MRP
+make test-abdm      # 64 tests: Fidelius vs reference vectors, FHIR validation of all eight record types, coded lab values, structured discharge summary, insured IPD invoice (payer, split, package inclusions; audited export), ABHA OTP and Aadhaar enrolment, Scan & Share, HIP- and patient-initiated linking, consent, encrypted transfer, HIU consent and data push, callback auth
 make test-ai        # 66 tests: extraction (incl. diagnoses, ICD-10), CDSS rules, pause segmentation, dictation protocol, health
-make test-web       # 125 tests: Doctor Desk flows, nursing station (ward board, housekeeping, admit, transfer errors, vitals, MAR, discharge summary, death, indents), orders/notes/allergies/vaccinations, records from other hospitals, lab and imaging desks, critical calls, front office (search, duplicates side by side, ETag edits, ABHA OTP and Aadhaar enrolment, Scan & Share, OPD queue), waiting-area display, administration, pharmacy (incl. issuing ward indents), sign-in; + production build
-make test-db        # 62 schema checks as the app role (postgres must be running; rolled back)
+make test-web       # 141 tests: Doctor Desk flows, billing counter (OPD preview and slip, packages, advances, payer share, claim settlement, discounts, voids, cancellation refused, cards never Aadhaar, package master), nursing station (ward board, housekeeping, admit, transfer errors, vitals, MAR, discharge summary, death, indents), orders/notes/allergies/vaccinations, records from other hospitals, lab and imaging desks, critical calls, front office (search, duplicates side by side, ETag edits, ABHA OTP and Aadhaar enrolment, Scan & Share, OPD queue), waiting-area display, administration, pharmacy (incl. issuing ward indents), sign-in; + production build
+make test-db        # 77 schema checks as the app role (postgres must be running; rolled back)
 ```
 
 ## Notes
@@ -830,8 +883,9 @@ make test-db        # 62 schema checks as the app role (postgres must be running
   volume is first created. After a schema change, a development database is either reset
   (`make down`, `docker volume rm syncra-hims_pgdata`, `make up`, `make seed-dev`,
   `make seed-demo`) or upgraded by hand with the equivalent `ALTER`s. The nursing
-  station's changes are in `database/upgrades/2026-12-ipd-nursing-station.sql`, run once
-  as the schema owner (instructions in the file). Adopt Flyway (or
+  station's changes are in `database/upgrades/2026-12-ipd-nursing-station.sql` and the
+  packages, payers and claims in `database/upgrades/2026-12-billing-packages-claims.sql`;
+  run each once, in that order, as the schema owner (instructions in the files). Adopt Flyway (or
   similar) before go-live so a hospital's data is upgraded in place.
 - **Spring Boot 3.2.12** is used as specified. The 3.2 line no longer gets
   open-source support. Moving to a current 3.x release is recommended before go-live.

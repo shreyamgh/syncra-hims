@@ -183,6 +183,12 @@ export interface BillLine {
   lineTotal: number;
   /** Lines the system keeps (admission, bed-days, nursing) cannot be removed by hand. */
   automatic: boolean;
+  /** What generated the line: OPD_VISIT, BED_ASSIGNMENT, SERVICE_ORDER, PACKAGE (the package's own charge)… */
+  source?: string;
+  /** The package the line is included in (charged at nil). */
+  coveredBy?: string;
+  /** The administrator who granted the line's discount. */
+  discountApprovedBy?: string;
 }
 
 export interface Receipt {
@@ -205,6 +211,7 @@ export interface Bill {
   status: 'DRAFT' | 'INTERIM' | 'FINAL' | 'CANCELLED';
   patient: { uhid: string; name: string; gender: string; ageYears?: number; address?: string };
   tariffPlan: string;
+  tariffPlanCode?: string;
   encounterId?: string;
   admissionId?: string;
   admissionNumber?: string;
@@ -216,6 +223,26 @@ export interface Bill {
   finalizedAt?: string;
   finalizedBy?: string;
   cancelledAt?: string;
+  cancellationReason?: string;
+  /** Packages applied to an IPD bill. */
+  packages?: { billPackageId: string; code: string; name: string; startsOn: string; endsOn: string }[];
+  /** The stay's claim as it bears on this bill: the payer's share and what the patient owes. */
+  insurance?: BillInsurance;
+}
+
+export interface BillInsurance {
+  claimId: string;
+  claimNumber: string;
+  status: string;
+  payerCode: string;
+  payerName: string;
+  scheme?: string;
+  payerShare: number;
+  payerOutstanding: number;
+  settled: number;
+  patientShare: number;
+  /** To collect from the patient now (negative: owed back to the patient). */
+  patientDue: number;
 }
 
 export interface BillSummary {

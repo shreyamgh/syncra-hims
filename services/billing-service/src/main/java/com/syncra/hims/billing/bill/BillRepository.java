@@ -32,13 +32,22 @@ public class BillRepository {
                          Instant cancelledAt, String cancellationReason) {
     }
 
+    /**
+     * A bill line. {@code coveredBy} is the applied package it is included in (charged at nil),
+     * with that package's name; a line with source PACKAGE is the package's own charge.
+     */
     public record Line(UUID id, String serviceCode, String serviceName, String category, String sacCode,
                        String description, LocalDate serviceDate, BigDecimal quantity, BigDecimal unitPrice,
                        BigDecimal grossAmount, BigDecimal discountAmount, BigDecimal gstRate, BigDecimal taxAmount,
-                       BigDecimal lineTotal, String discountApprovedBy, String sourceType, UUID sourceId) {
+                       BigDecimal lineTotal, String discountApprovedBy, String sourceType, UUID sourceId,
+                       UUID coveredBy, String coveredByName) {
         public boolean engineGenerated() {
             return ENGINE_CATEGORIES.contains(category);
         }
+    }
+
+    /** A line a package may cover: neither an engine charge nor a package's own charge. */
+    public record CoverableLine(UUID id, String serviceCode, LocalDate serviceDate, BigDecimal quantity, UUID coveredBy) {
     }
 
     public record Balance(BigDecimal received, BigDecimal refunded, BigDecimal due) {
@@ -108,20 +117,86 @@ public class BillRepository {
     public UUID addLine(UUID billId, Rate rate, String description, LocalDate serviceDate, BigDecimal quantity,
                         BigDecimal discount, String discountApprovedBy, String sourceType, UUID sourceId,
                         String createdBy) {
+        return addLine(billId, rate, description, serviceDate, quantity, discount, discountApprovedBy, sourceType,
+                sourceId, createdBy, null);
+    }
+
+    /** As above; a line {@code coveredBy} an applied package is charged at nil (the rate stays recorded). */
+    public UUID addLine(UUID billId, Rate rate, String description, LocalDate serviceDate, BigDecimal quantity,
+                        BigDecimal discount, String discountApprovedBy, String sourceType, UUID sourceId,
+                        String createdBy, UUID coveredBy) {
+        boolean covered = coveredBy != null;
         return jdbc.sql("""
                 INSERT INTO billing.bill_item
                     (bill_id, service_id, tariff_rate_id, description, service_date, quantity, unit_price,
-                     discount_amount, gst_rate, discount_approved_by, source_type, source_id, created_by)
+                     discount_amount, gst_rate, discount_approved_by, source_type, source_id, created_by, covered_by)
                 VALUES (:bill, :service, :rate, :description, :date, :quantity, :price, :discount, :gst, :approver,
-                        :sourceType, :sourceId, :by)
+                        :sourceType, :sourceId, :by, :covered)
                 RETURNING id
                 """)
                 .param("bill", billId).param("service", rate.serviceId()).param("rate", rate.tariffRateId())
                 .param("description", description).param("date", serviceDate).param("quantity", quantity)
-                .param("price", rate.amount()).param("discount", discount == null ? BigDecimal.ZERO : discount)
-                .param("gst", rate.gstRate()).param("approver", discountApprovedBy)
+                .param("price", covered ? BigDecimal.ZERO : rate.amount())
+                .param("discount", covered || discount == null ? BigDecimal.ZERO : discount)
+                .param("gst", rate.gstRate()).param("approver", covered ? null : discountApprovedBy)
                 .param("sourceType", sourceType).param("sourceId", sourceId).param("by", createdBy)
+                .param("covered", coveredBy)
                 .query(UUID.class).single();
+    }
+
+    public List<CoverableLine> coverableLines(UUID billId) {
+        return jdbc.sql("""
+                SELECT i.id, s.code, i.service_date, i.quantity, i.covered_by
+                FROM billing.bill_item AS i JOIN billing.service AS s ON s.id = i.service_id
+                WHERE i.bill_id = :bill AND s.category NOT IN ('ADMISSION', 'BED', 'NURSING', 'PACKAGE')
+                  AND i.source_type IS DISTINCT FROM 'PACKAGE'
+                ORDER BY i.service_date, i.created_at, i.id
+                """)
+                .param("bill", billId)
+                .query((rs, n) -> new CoverableLine(rs.getObject("id", UUID.class), rs.getString("code"),
+                        rs.getObject("service_date", LocalDate.class), rs.getBigDecimal("quantity"),
+                        rs.getObject("covered_by", UUID.class)))
+                .list();
+    }
+
+    /** Includes a line in a package: nil price, no discount. */
+    public void cover(UUID lineId, UUID billPackageId) {
+        jdbc.sql("""
+                UPDATE billing.bill_item SET unit_price = 0, discount_amount = 0, discount_approved_by = NULL,
+                       covered_by = :package
+                WHERE id = :id
+                """).param("package", billPackageId).param("id", lineId).update();
+    }
+
+    /** Charges a line again at the rate it was priced with. */
+    public void uncover(UUID lineId) {
+        jdbc.sql("""
+                UPDATE billing.bill_item AS i
+                SET unit_price = COALESCE((SELECT r.amount FROM billing.tariff_rate AS r WHERE r.id = i.tariff_rate_id),
+                                          i.unit_price),
+                    covered_by = NULL
+                WHERE i.id = :id
+                """).param("id", lineId).update();
+    }
+
+    public void uncoverAll(UUID billPackageId) {
+        jdbc.sql("SELECT id FROM billing.bill_item WHERE covered_by = :p").param("p", billPackageId)
+                .query(UUID.class).list().forEach(this::uncover);
+    }
+
+    /** Removes the package's own charge line. */
+    public void deletePackageCharge(UUID billId, UUID billPackageId) {
+        jdbc.sql("DELETE FROM billing.bill_item WHERE bill_id = :bill AND source_type = 'PACKAGE' AND source_id = :p")
+                .param("bill", billId).param("p", billPackageId).update();
+    }
+
+    public void setDiscount(UUID lineId, BigDecimal amount, String approvedBy) {
+        jdbc.sql("UPDATE billing.bill_item SET discount_amount = :amount, discount_approved_by = :by WHERE id = :id")
+                .param("amount", amount).param("by", approvedBy).param("id", lineId).update();
+    }
+
+    public Optional<Line> line(UUID billId, UUID lineId) {
+        return lines(billId).stream().filter(l -> l.id().equals(lineId)).findFirst();
     }
 
     public int deleteEngineLines(UUID billId) {
@@ -149,11 +224,14 @@ public class BillRepository {
         return jdbc.sql("""
                 SELECT i.id, s.code, s.name, s.category, s.sac_code, i.description, i.service_date, i.quantity,
                        i.unit_price, i.gross_amount, i.discount_amount, i.gst_rate, i.tax_amount, i.line_total,
-                       i.discount_approved_by, i.source_type, i.source_id
+                       i.discount_approved_by, i.source_type, i.source_id, i.covered_by, ps.name AS covered_by_name
                 FROM billing.bill_item AS i JOIN billing.service AS s ON s.id = i.service_id
+                LEFT JOIN billing.bill_package AS bp ON bp.id = i.covered_by
+                LEFT JOIN billing.service AS ps ON ps.id = bp.package_id
                 WHERE i.bill_id = :bill
-                ORDER BY CASE s.category WHEN 'REGISTRATION' THEN 0 WHEN 'CONSULTATION' THEN 1 WHEN 'ADMISSION' THEN 2
-                         WHEN 'BED' THEN 3 WHEN 'NURSING' THEN 4 WHEN 'DOCTOR_VISIT' THEN 5 ELSE 6 END,
+                ORDER BY CASE s.category WHEN 'REGISTRATION' THEN 0 WHEN 'CONSULTATION' THEN 1 WHEN 'PACKAGE' THEN 2
+                         WHEN 'ADMISSION' THEN 3 WHEN 'BED' THEN 4 WHEN 'NURSING' THEN 5 WHEN 'DOCTOR_VISIT' THEN 6
+                         ELSE 7 END,
                          i.service_date, i.created_at
                 """)
                 .param("bill", billId)
@@ -164,7 +242,8 @@ public class BillRepository {
                         rs.getBigDecimal("discount_amount"), rs.getBigDecimal("gst_rate"),
                         rs.getBigDecimal("tax_amount"), rs.getBigDecimal("line_total"),
                         rs.getString("discount_approved_by"), rs.getString("source_type"),
-                        rs.getObject("source_id", UUID.class)))
+                        rs.getObject("source_id", UUID.class), rs.getObject("covered_by", UUID.class),
+                        rs.getString("covered_by_name")))
                 .list();
     }
 

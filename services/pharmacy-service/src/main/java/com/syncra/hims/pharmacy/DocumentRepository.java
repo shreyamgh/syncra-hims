@@ -25,9 +25,20 @@ public class DocumentRepository {
     public record RequisitionLine(UUID id, UUID drugId, String drugCode, String brandName, BigDecimal requested, BigDecimal issued) {
     }
 
+    /** {@code admissionNumber}/{@code bedCode}: the patient's current admission, if any (medicines can go on its bill). */
     public record Prescription(UUID id, UUID encounterId, UUID patientId, String uhid, String patientName, String gender,
                                LocalDate dateOfBirth, String prescriber, String prescriberRegistration, String encounterType,
-                               Instant issuedAt) {
+                               Instant issuedAt, UUID admissionId, String admissionNumber, String bedCode) {
+    }
+
+    /** One line of a batch's stock ledger. */
+    public record LedgerEntry(long id, String store, String kind, BigDecimal quantity, String reference, String reason,
+                              String staff, Instant at) {
+    }
+
+    /** What a ward indent issued of a batch, and how much has come back. */
+    public record IssuedBatch(UUID batchId, String drugCode, String brandName, String batchNumber, LocalDate expiryDate,
+                              BigDecimal issued, BigDecimal returned) {
     }
 
     public record PrescriptionItem(UUID id, int lineNo, UUID drugId, String drugText, String dose, String frequency,
@@ -44,8 +55,9 @@ public class DocumentRepository {
         }
     }
 
+    /** {@code admissionNumber}: set when the medicines are charged to that admission's IPD bill. */
     public record Dispense(UUID id, String number, UUID prescriptionId, String uhid, String patientName, String prescriber,
-                           String dispensedBy, Instant dispensedAt, UUID billId, List<DispenseLine> lines) {
+                           String dispensedBy, Instant dispensedAt, UUID billId, String admissionNumber, List<DispenseLine> lines) {
 
         @JsonProperty("total")
         public BigDecimal total() {
@@ -171,11 +183,12 @@ public class DocumentRepository {
                         rs.getString("frequency"), (Integer) rs.getObject("duration_days"), rs.getBigDecimal("quantity"))).list();
     }
 
-    public Created dispense(UUID prescriptionId, UUID patientId, UUID storeId, UUID staffId) {
+    public Created dispense(UUID prescriptionId, UUID patientId, UUID storeId, UUID staffId, UUID admissionId) {
         return jdbc.sql("""
-                INSERT INTO pharmacy.dispense (prescription_id, patient_id, store_id, dispensed_by)
-                VALUES (:rx, :p, :store, :staff) RETURNING id, dispense_number
+                INSERT INTO pharmacy.dispense (prescription_id, patient_id, store_id, dispensed_by, admission_id)
+                VALUES (:rx, :p, :store, :staff, :admission) RETURNING id, dispense_number
                 """).param("rx", prescriptionId).param("p", patientId).param("store", storeId).param("staff", staffId)
+                .param("admission", admissionId)
                 .query((rs, n) -> new Created(rs.getObject("id", UUID.class), rs.getString("dispense_number"))).single();
     }
 
@@ -201,14 +214,15 @@ public class DocumentRepository {
                         rs.getBigDecimal("mrp"), rs.getBigDecimal("gst_rate"))).list();
         return jdbc.sql("""
                 SELECT d.id, d.dispense_number, d.prescription_id, p.uhid, p.full_name, concat_ws(' ', ps.title, ps.full_name) AS prescriber,
-                       concat_ws(' ', ds.title, ds.full_name) AS dispensed_by, d.dispensed_at, d.bill_id
+                       concat_ws(' ', ds.title, ds.full_name) AS dispensed_by, d.dispensed_at, d.bill_id, a.admission_number
                 FROM pharmacy.dispense d JOIN patient.patient p ON p.id = d.patient_id
+                LEFT JOIN ipd.admission a ON a.id = d.admission_id
                 JOIN clinical.prescription rx ON rx.id = d.prescription_id JOIN core.staff ps ON ps.id = rx.prescribed_by
                 JOIN core.staff ds ON ds.id = d.dispensed_by WHERE d.id = :id
                 """).param("id", id).query((rs, n) -> new Dispense(rs.getObject("id", UUID.class), rs.getString("dispense_number"),
                         rs.getObject("prescription_id", UUID.class), rs.getString("uhid"), rs.getString("full_name"),
                         rs.getString("prescriber"), rs.getString("dispensed_by"), rs.getTimestamp("dispensed_at").toInstant(),
-                        rs.getObject("bill_id", UUID.class), lines)).optional();
+                        rs.getObject("bill_id", UUID.class), rs.getString("admission_number"), lines)).optional();
     }
 
     public List<RegisterEntry> scheduleH1(Instant from, Instant to) {
@@ -225,9 +239,17 @@ public class DocumentRepository {
 
     private static final String PRESCRIPTION = """
             SELECT rx.id, rx.encounter_id, rx.patient_id, p.uhid, p.full_name, p.gender, p.date_of_birth,
-                   concat_ws(' ', ps.title, ps.full_name) AS prescriber, ps.council_registration, e.encounter_type, rx.issued_at
+                   concat_ws(' ', ps.title, ps.full_name) AS prescriber, ps.council_registration, e.encounter_type, rx.issued_at,
+                   adm.id AS admission_id, adm.admission_number, adm.bed_code
             FROM clinical.prescription rx JOIN patient.patient p ON p.id = rx.patient_id
             JOIN core.staff ps ON ps.id = rx.prescribed_by JOIN clinical.encounter e ON e.id = rx.encounter_id
+            LEFT JOIN LATERAL (
+                SELECT a.id, a.admission_number, b.bed_code
+                FROM ipd.admission a
+                LEFT JOIN ipd.bed_assignment ba ON ba.admission_id = a.id AND ba.released_at IS NULL
+                LEFT JOIN ipd.bed b ON b.id = ba.bed_id
+                WHERE a.patient_id = rx.patient_id AND a.status IN ('ADMITTED', 'DISCHARGE_INITIATED')
+                LIMIT 1) adm ON true
             """;
 
     private static Prescription prescription(java.sql.ResultSet rs, int n) throws java.sql.SQLException {
@@ -235,6 +257,59 @@ public class DocumentRepository {
                 rs.getObject("patient_id", UUID.class), rs.getString("uhid"), rs.getString("full_name"), rs.getString("gender"),
                 rs.getDate("date_of_birth") == null ? null : rs.getDate("date_of_birth").toLocalDate(), rs.getString("prescriber"),
                 rs.getString("council_registration"), rs.getString("encounter_type"),
-                rs.getTimestamp("issued_at") == null ? null : rs.getTimestamp("issued_at").toInstant());
+                rs.getTimestamp("issued_at") == null ? null : rs.getTimestamp("issued_at").toInstant(),
+                rs.getObject("admission_id", UUID.class), rs.getString("admission_number"), rs.getString("bed_code"));
+    }
+
+    /** Every movement of a batch, newest first, with what it was against. */
+    public List<LedgerEntry> ledger(UUID batchId) {
+        return jdbc.sql("""
+                SELECT m.id, st.name AS store, m.kind, m.quantity, m.reason, concat_ws(' ', s.title, s.full_name) AS staff, m.occurred_at,
+                       COALESCE(gr.receipt_number, wi.indent_number, d.dispense_number, rq.requisition_number) AS reference
+                FROM pharmacy.stock_movement m
+                JOIN pharmacy.store st ON st.id = m.store_id
+                JOIN core.staff s ON s.id = m.staff_id
+                LEFT JOIN pharmacy.goods_receipt gr ON gr.id = m.reference_id
+                LEFT JOIN pharmacy.ward_indent wi ON wi.id = m.reference_id
+                LEFT JOIN pharmacy.dispense d ON d.id = m.reference_id
+                LEFT JOIN pharmacy.requisition rq ON rq.id = m.reference_id
+                WHERE m.batch_id = :batch
+                ORDER BY m.occurred_at DESC, m.id DESC
+                LIMIT 500
+                """).param("batch", batchId).query((rs, n) -> new LedgerEntry(rs.getLong("id"), rs.getString("store"),
+                        rs.getString("kind"), rs.getBigDecimal("quantity"), rs.getString("reference"), rs.getString("reason"),
+                        rs.getString("staff"), rs.getTimestamp("occurred_at").toInstant())).list();
+    }
+
+    /** The goods receipt a batch came in on (the latest, if it came more than once), for a return to its supplier. */
+    public Optional<Created> receiptOf(UUID batchId) {
+        return jdbc.sql("""
+                SELECT g.id, g.supplier FROM pharmacy.goods_receipt g JOIN pharmacy.goods_receipt_line l ON l.receipt_id = g.id
+                WHERE l.batch_id = :batch ORDER BY g.received_at DESC LIMIT 1
+                """).param("batch", batchId).query((rs, n) -> new Created(rs.getObject("id", UUID.class), rs.getString("supplier")))
+                .optional();
+    }
+
+    /** The patient's current admission (for medicines charged to its bill). */
+    public Optional<UUID> currentAdmission(UUID patientId) {
+        return jdbc.sql("""
+                SELECT id FROM ipd.admission WHERE patient_id = :p AND status IN ('ADMITTED', 'DISCHARGE_INITIATED')
+                """).param("p", patientId).query(UUID.class).optional();
+    }
+
+    /** What an issued indent sent out, batch by batch, less what has come back. */
+    public List<IssuedBatch> issuedBatches(UUID indentId) {
+        return jdbc.sql("""
+                SELECT b.id, d.code, d.brand_name, b.batch_number, b.expiry_date,
+                       -sum(m.quantity) FILTER (WHERE m.kind = 'WARD_ISSUE') AS issued,
+                       COALESCE(sum(m.quantity) FILTER (WHERE m.kind = 'RETURN'), 0) AS returned
+                FROM pharmacy.stock_movement m JOIN pharmacy.batch b ON b.id = m.batch_id JOIN pharmacy.drug d ON d.id = b.drug_id
+                WHERE m.reference_id = :indent AND m.kind IN ('WARD_ISSUE', 'RETURN')
+                GROUP BY b.id, d.code, d.brand_name, b.batch_number, b.expiry_date
+                HAVING sum(m.quantity) FILTER (WHERE m.kind = 'WARD_ISSUE') < 0
+                ORDER BY d.brand_name, b.expiry_date
+                """).param("indent", indentId).query((rs, n) -> new IssuedBatch(rs.getObject("id", UUID.class),
+                        rs.getString("code"), rs.getString("brand_name"), rs.getString("batch_number"),
+                        rs.getDate("expiry_date").toLocalDate(), rs.getBigDecimal("issued"), rs.getBigDecimal("returned"))).list();
     }
 }

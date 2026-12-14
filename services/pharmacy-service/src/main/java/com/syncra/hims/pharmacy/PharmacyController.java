@@ -76,7 +76,19 @@ public class PharmacyController {
                                       @NotNull @DecimalMin("0.01") @DecimalMax("10000") BigDecimal quantity) {
     }
 
-    public record DispenseRequest(@NotNull UUID prescriptionId, @NotEmpty @Size(max = 40) List<@Valid DispenseLineRequest> lines) {
+    /** {@code chargeToAdmission}: put the medicines on the patient's current IPD bill instead of a pharmacy invoice. */
+    public record DispenseRequest(@NotNull UUID prescriptionId, @NotEmpty @Size(max = 40) List<@Valid DispenseLineRequest> lines,
+                                  boolean chargeToAdmission) {
+    }
+
+    public record AdjustmentRequest(@NotBlank String store, @NotNull UUID batchId,
+                                    @NotNull @DecimalMin("-100000") @DecimalMax("100000") BigDecimal quantity,
+                                    @NotBlank @Size(max = 200) String reason) {
+    }
+
+    public record SupplierReturnRequest(@NotBlank String store, @NotNull UUID batchId,
+                                        @NotNull @DecimalMin("0.01") @DecimalMax("100000") BigDecimal quantity,
+                                        @NotBlank @Size(max = 200) String reason) {
     }
 
     public record WriteOffRequest(@NotBlank String store, @NotNull UUID batchId,
@@ -146,7 +158,8 @@ public class PharmacyController {
     @ResponseStatus(HttpStatus.CREATED)
     public Dispense dispense(@Valid @RequestBody DispenseRequest r) {
         return pharmacy.dispense(r.prescriptionId(), r.lines().stream()
-                .map(l -> new PharmacyService.DispenseInput(l.prescriptionItemId(), l.drugId(), l.quantity())).toList());
+                .map(l -> new PharmacyService.DispenseInput(l.prescriptionItemId(), l.drugId(), l.quantity())).toList(),
+                r.chargeToAdmission());
     }
 
     @GetMapping("/dispenses/{id}")
@@ -160,6 +173,26 @@ public class PharmacyController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void writeOff(@Valid @RequestBody WriteOffRequest r) {
         pharmacy.writeOff(r.store(), r.batchId(), r.quantity(), r.reason());
+    }
+
+    @PostMapping("/adjustments")
+    @PreAuthorize(Roles.PHARMACIST)
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void adjust(@Valid @RequestBody AdjustmentRequest r) {
+        pharmacy.adjust(r.store(), r.batchId(), r.quantity(), r.reason());
+    }
+
+    @PostMapping("/supplier-returns")
+    @PreAuthorize(Roles.PHARMACIST)
+    @ResponseStatus(HttpStatus.CREATED)
+    public Map<String, Object> returnToSupplier(@Valid @RequestBody SupplierReturnRequest r) {
+        return pharmacy.returnToSupplier(r.store(), r.batchId(), r.quantity(), r.reason());
+    }
+
+    @GetMapping("/batches/{batchId}/ledger")
+    @PreAuthorize(Roles.VIEW)
+    public List<DocumentRepository.LedgerEntry> ledger(@PathVariable UUID batchId) {
+        return pharmacy.ledger(batchId);
     }
 
     @GetMapping("/registers/schedule-h1")

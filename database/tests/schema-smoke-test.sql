@@ -66,6 +66,19 @@ DECLARE
     v_policy   uuid;
     v_policy2  uuid;
     v_claim    billing.claim%ROWTYPE;
+    v_e5       uuid;
+    v_e6       uuid;
+    v_a3       ipd.admission%ROWTYPE;
+    v_nurse    uuid;
+    v_exp      uuid;
+    v_okb      uuid;
+    v_ot1      uuid;
+    v_ot2      uuid;
+    v_book     ot.booking%ROWTYPE;
+    v_sut      uuid;
+    v_erv      emergency.visit%ROWTYPE;
+    v_mlc      emergency.mlc%ROWTYPE;
+    v_p3       patient.patient%ROWTYPE;
 BEGIN
     ---------------------------------------------------------------- reference data
     SELECT count(*) INTO v_count FROM ipd.bed WHERE is_active;
@@ -1034,6 +1047,335 @@ BEGIN
     EXCEPTION WHEN check_violation THEN
         RAISE NOTICE 'PASS  ABHA enrolments record an ABHA (and its verification) only when one was created';
     END;
+
+    ---------------------------------------------------------------- pharmacy: expiry, adjustments, returns
+    INSERT INTO pharmacy.batch (drug_id, batch_number, expiry_date, mrp, purchase_rate)
+    VALUES (v_drug, 'SMK-EXP', core.ist_today() - 1, 10, 5) RETURNING id INTO v_exp;
+    INSERT INTO pharmacy.batch (drug_id, batch_number, expiry_date, mrp, purchase_rate)
+    VALUES (v_drug, 'SMK-OK', core.ist_today() + 400, 10, 5) RETURNING id INTO v_okb;
+    INSERT INTO pharmacy.stock (store_id, batch_id, quantity) VALUES (v_store, v_exp, 10), (v_store, v_okb, 50);
+    BEGIN
+        INSERT INTO pharmacy.stock_movement (store_id, batch_id, quantity, kind, staff_id)
+        VALUES (v_store, v_exp, -1, 'DISPENSE', v_doctor);
+        RAISE EXCEPTION 'FAIL: expired batch dispensed';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    BEGIN
+        INSERT INTO pharmacy.stock_movement (store_id, batch_id, quantity, kind, reference_id, staff_id)
+        VALUES (v_store, v_exp, -1, 'WARD_ISSUE', v_indent.id, v_doctor);
+        RAISE EXCEPTION 'FAIL: expired batch issued to a ward';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    BEGIN
+        INSERT INTO pharmacy.stock_movement (store_id, batch_id, quantity, kind, reason, staff_id)
+        VALUES (v_store, v_exp, 2, 'ADJUSTMENT', 'Count found more', v_doctor);
+        RAISE EXCEPTION 'FAIL: expired stock counted back in';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    BEGIN
+        INSERT INTO pharmacy.dispense_line (dispense_id, drug_id, batch_id, quantity, mrp, gst_rate)
+        VALUES (gen_random_uuid(), v_drug, v_exp, 1, 10, 12);
+        RAISE EXCEPTION 'FAIL: expired batch on a dispense line';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    INSERT INTO pharmacy.stock_movement (store_id, batch_id, quantity, kind, reason, staff_id)
+    VALUES (v_store, v_exp, -4, 'SUPPLIER_RETURN', 'Expired: returned to distributor', v_doctor),
+           (v_store, v_exp, -6, 'WRITE_OFF', 'Expired', v_doctor);
+    RAISE NOTICE 'PASS  expired stock is never dispensed, issued or counted in; it is written off or returned (SYN04)';
+    BEGIN
+        INSERT INTO pharmacy.stock_movement (store_id, batch_id, quantity, kind, staff_id)
+        VALUES (v_store, v_okb, -2, 'ADJUSTMENT', v_doctor);
+        RAISE EXCEPTION 'FAIL: stock adjustment without a reason';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    INSERT INTO pharmacy.stock_movement (store_id, batch_id, quantity, kind, reason, staff_id)
+    VALUES (v_store, v_okb, -2, 'ADJUSTMENT', 'Physical count', v_doctor),
+           (v_store, v_okb, 1, 'ADJUSTMENT', 'Physical count', v_doctor);
+    RAISE NOTICE 'PASS  stock count adjustments go either way and need a reason';
+    INSERT INTO pharmacy.stock_movement (store_id, batch_id, quantity, kind, reference_id, staff_id)
+    VALUES (v_store, v_okb, -5, 'WARD_ISSUE', v_indent.id, v_doctor);
+    INSERT INTO pharmacy.stock_movement (store_id, batch_id, quantity, kind, reference_id, staff_id)
+    VALUES (v_store, v_okb, 3, 'RETURN', v_indent.id, v_doctor);
+    BEGIN
+        INSERT INTO pharmacy.stock_movement (store_id, batch_id, quantity, kind, reference_id, staff_id)
+        VALUES (v_store, v_okb, 3, 'RETURN', v_indent.id, v_doctor);
+        RAISE EXCEPTION 'FAIL: ward returned more than it was issued';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    BEGIN
+        INSERT INTO pharmacy.stock_movement (store_id, batch_id, quantity, kind, staff_id)
+        VALUES (v_store, v_okb, 1, 'RETURN', v_doctor);
+        RAISE EXCEPTION 'FAIL: return to stock without its indent';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        RAISE NOTICE 'PASS  a ward returns at most what its indent issued, batch by batch';
+    END;
+
+    ---------------------------------------------------------------- operation theatre
+    INSERT INTO core.staff (employee_code, full_name, staff_role) VALUES ('SMOKE-N1', 'Nurse Smoke', 'NURSE')
+    RETURNING id INTO v_nurse;
+    INSERT INTO clinical.encounter (patient_id, encounter_type, department_id, attending_doctor_id)
+    VALUES (v_p1.id, 'IPD', v_gmed, v_doctor) RETURNING id INTO v_e6;
+    INSERT INTO ipd.admission (encounter_id, patient_id, department_id, admitting_doctor_id, admission_type, tariff_plan_id)
+    VALUES (v_e6, v_p1.id, v_gmed, v_doctor, 'ELECTIVE', v_plan) RETURNING * INTO v_a3;
+    SELECT id INTO v_ot1 FROM ot.theatre WHERE code = 'OT-1';
+    SELECT id INTO v_ot2 FROM ot.theatre WHERE code = 'OT-2';
+    ASSERT (SELECT count(*) FROM ot.theatre WHERE is_active) = 2, 'expected two OT suites';
+    BEGIN
+        INSERT INTO ot.booking (theatre_id, admission_id, patient_id, encounter_id, procedure_name, surgeon_id,
+                                scheduled_start, scheduled_end, created_by)
+        VALUES (v_ot1, v_a1.id, v_p1.id, v_e3, 'Hernia repair', v_doctor, now() + interval '30 days',
+                now() + interval '30 days 2 hours', 'smoke');
+        RAISE EXCEPTION 'FAIL: surgery booked on a discharged admission';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        RAISE NOTICE 'PASS  surgery is booked only on a current admission';
+    END;
+    INSERT INTO ot.booking (theatre_id, admission_id, patient_id, encounter_id, procedure_name, laterality, surgeon_id,
+                            planned_anaesthesia, scheduled_start, scheduled_end, created_by)
+    VALUES (v_ot1, v_a3.id, v_p1.id, v_e6, 'Inguinal hernioplasty', 'RIGHT', v_doctor, 'SPINAL',
+            date_trunc('hour', now()) + interval '30 days', date_trunc('hour', now()) + interval '30 days 2 hours', 'smoke')
+    RETURNING * INTO v_book;
+    ASSERT v_book.booking_number ~ '^OTB/[0-9]{2}-[0-9]{2}/[0-9]{6}$', 'booking number ' || v_book.booking_number;
+    BEGIN
+        INSERT INTO ot.booking (theatre_id, admission_id, patient_id, encounter_id, procedure_name, surgeon_id,
+                                scheduled_start, scheduled_end, created_by)
+        VALUES (v_ot1, v_a3.id, v_p1.id, v_e6, 'Overlapping case', v_nurse, v_book.scheduled_start + interval '1 hour',
+                v_book.scheduled_end + interval '1 hour', 'smoke');
+        RAISE EXCEPTION 'FAIL: overlapping theatre slot accepted';
+    EXCEPTION WHEN SQLSTATE 'SYN03' THEN
+        NULL;
+    END;
+    BEGIN
+        INSERT INTO ot.booking (theatre_id, admission_id, patient_id, encounter_id, procedure_name, surgeon_id,
+                                scheduled_start, scheduled_end, created_by)
+        SELECT v_ot2, v_a2, a.patient_id, a.encounter_id, 'Same surgeon elsewhere', v_doctor,
+               v_book.scheduled_start + interval '30 minutes', v_book.scheduled_end, 'smoke'
+        FROM ipd.admission a WHERE a.id = v_a2;
+        RAISE EXCEPTION 'FAIL: surgeon double-booked in another theatre';
+    EXCEPTION WHEN SQLSTATE 'SYN03' THEN
+        RAISE NOTICE 'PASS  overlapping slots are refused per theatre, surgeon and patient (SYN03)';
+    END;
+    BEGIN
+        UPDATE ot.booking SET status = 'IN_PROGRESS', wheels_in_at = now(), updated_by = 'smoke' WHERE id = v_book.id;
+        RAISE EXCEPTION 'FAIL: surgery started without PAC';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    BEGIN
+        INSERT INTO ot.pac (booking_id, patient_id, assessed_by, asa_class, allergies_reviewed, investigations_reviewed,
+                            consent_obtained, planned_anaesthesia, outcome, valid_until)
+        VALUES (v_book.id, v_p1.id, v_nurse, 2, true, true, true, 'SPINAL', 'FIT', core.ist_today() + 7);
+        RAISE EXCEPTION 'FAIL: PAC recorded by a nurse';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    BEGIN
+        INSERT INTO ot.pac (booking_id, patient_id, assessed_by, asa_class, allergies_reviewed, investigations_reviewed,
+                            consent_obtained, planned_anaesthesia, outcome, valid_until)
+        VALUES (v_book.id, v_p1.id, v_doctor, 2, true, true, false, 'SPINAL', 'FIT', core.ist_today() + 7);
+        RAISE EXCEPTION 'FAIL: clearance without consent';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    INSERT INTO ot.pac (booking_id, patient_id, assessed_by, assessed_at, asa_class, allergies_reviewed,
+                        investigations_reviewed, consent_obtained, planned_anaesthesia, outcome, valid_until)
+    VALUES (v_book.id, v_p1.id, v_doctor, now() - interval '2 hours', 2, true, true, true, 'SPINAL', 'FIT', core.ist_today() + 7);
+    INSERT INTO ot.pac (booking_id, patient_id, assessed_by, assessed_at, asa_class, allergies_reviewed,
+                        investigations_reviewed, consent_obtained, planned_anaesthesia, outcome, risk_note, valid_until)
+    VALUES (v_book.id, v_p1.id, v_doctor, now() - interval '1 hour', 3, true, true, true, 'SPINAL', 'DEFERRED',
+            'Uncontrolled BP 190/110', core.ist_today());
+    BEGIN
+        UPDATE ot.booking SET status = 'IN_PROGRESS', wheels_in_at = now(), updated_by = 'smoke' WHERE id = v_book.id;
+        RAISE EXCEPTION 'FAIL: surgery started on a superseded clearance';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    INSERT INTO ot.pac (booking_id, patient_id, assessed_by, asa_class, allergies_reviewed, investigations_reviewed,
+                        consent_obtained, planned_anaesthesia, outcome, risk_note, valid_until)
+    VALUES (v_book.id, v_p1.id, v_doctor, 3, true, true, true, 'SPINAL', 'FIT_WITH_RISK', 'BP controlled on review', core.ist_today() + 3);
+    BEGIN
+        UPDATE ot.pac SET outcome = 'FIT' WHERE booking_id = v_book.id;
+        RAISE EXCEPTION 'FAIL: PAC changed';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        NULL;
+    END;
+    UPDATE ot.booking SET status = 'IN_PROGRESS', wheels_in_at = now(), updated_by = 'smoke' WHERE id = v_book.id;
+    RAISE NOTICE 'PASS  surgery starts only on the latest PAC clearing the patient, by a doctor, with consent (SYN04)';
+    SELECT id INTO v_sut FROM billing.service WHERE code = 'CNS-SUT';
+    INSERT INTO ot.consumable_use (booking_id, service_id, quantity, logged_by) VALUES (v_book.id, v_sut, 2, v_nurse);
+    BEGIN
+        INSERT INTO ot.consumable_use (booking_id, service_id, quantity, logged_by) VALUES (v_book.id, v_svc_cbc, 1, v_nurse);
+        RAISE EXCEPTION 'FAIL: a lab test logged as a theatre consumable';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    INSERT INTO ot.intraop_record (booking_id, surgeon_id, procedure_performed, counts_correct, sign_in_done, time_out_done)
+    VALUES (v_book.id, v_doctor, 'Right inguinal hernioplasty (Lichtenstein mesh)', true, true, true);
+    BEGIN
+        UPDATE ot.booking SET status = 'COMPLETED', wheels_out_at = now() + interval '90 minutes', updated_by = 'smoke'
+        WHERE id = v_book.id;
+        RAISE EXCEPTION 'FAIL: surgery closed before the intra-operative record is signed';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    BEGIN
+        UPDATE ot.intraop_record SET signed_at = now() WHERE booking_id = v_book.id;
+        RAISE EXCEPTION 'FAIL: intra-operative record signed before the sign-out check';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    UPDATE ot.intraop_record SET sign_out_done = true, signed_at = now() WHERE booking_id = v_book.id;
+    BEGIN
+        UPDATE ot.intraop_record SET findings = 'Rewritten' WHERE booking_id = v_book.id;
+        RAISE EXCEPTION 'FAIL: signed intra-operative record changed';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        NULL;
+    END;
+    INSERT INTO ot.record_amendment (booking_id, record_kind, reason, content, author_id)
+    VALUES (v_book.id, 'INTRAOP', 'Mesh size omitted', 'Mesh 15 x 7.5 cm polypropylene', v_doctor);
+    UPDATE ot.booking SET status = 'COMPLETED', wheels_out_at = now() + interval '90 minutes', updated_by = 'smoke'
+    WHERE id = v_book.id;
+    BEGIN
+        INSERT INTO ot.consumable_use (booking_id, service_id, quantity, logged_by) VALUES (v_book.id, v_sut, 1, v_nurse);
+        RAISE EXCEPTION 'FAIL: consumable logged after surgery';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    BEGIN
+        UPDATE ot.booking SET procedure_name = 'Changed' WHERE id = v_book.id;
+        RAISE EXCEPTION 'FAIL: completed booking changed';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        RAISE NOTICE 'PASS  surgery closes on the signed WHO-checklist record; signed records are amended, never edited';
+    END;
+
+    ---------------------------------------------------------------- emergency and MLC
+    INSERT INTO patient.patient (first_name, last_name, gender, registration_source, is_unidentified)
+    VALUES ('Unknown', 'Male', 'M', 'EMERGENCY', true) RETURNING * INTO v_p3;
+    INSERT INTO clinical.encounter (patient_id, encounter_type, department_id, attending_doctor_id, is_mlc)
+    SELECT v_p3.id, 'EMERGENCY', id, v_doctor, false FROM core.department WHERE code = 'EMER' RETURNING id INTO v_e5;
+    BEGIN
+        INSERT INTO emergency.visit (encounter_id, patient_id, arrival_mode, created_by)
+        VALUES (v_e1, v_p1.id, 'WALK_IN', 'smoke');
+        RAISE EXCEPTION 'FAIL: emergency visit on an OPD encounter';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    BEGIN
+        INSERT INTO emergency.visit (encounter_id, patient_id, arrival_mode, registered_unidentified, created_by)
+        VALUES (v_e5, v_p3.id, 'AMBULANCE', true, 'smoke');
+        RAISE EXCEPTION 'FAIL: unidentified patient without a description';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    INSERT INTO emergency.visit (encounter_id, patient_id, arrival_mode, brought_by_name, registered_unidentified,
+                                 identification_note, chief_complaint, created_by)
+    VALUES (v_e5, v_p3.id, 'AMBULANCE', '108 ambulance crew', true, 'Male, about 35, scar over left eyebrow',
+            'Road traffic accident, head injury', 'smoke') RETURNING * INTO v_erv;
+    ASSERT v_erv.er_number ~ '^ERV/[0-9]{2}-[0-9]{2}/[0-9]{6}$', 'ER number ' || v_erv.er_number;
+    BEGIN
+        UPDATE emergency.visit SET status = 'DISPOSED', disposition = 'DISCHARGED', disposition_at = now(),
+                                   disposed_by = v_doctor WHERE id = v_erv.id;
+        RAISE EXCEPTION 'FAIL: disposed before triage';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    INSERT INTO emergency.triage (visit_id, category, gcs_eye, gcs_verbal, gcs_motor, mechanism, reason, assessed_by)
+    VALUES (v_erv.id, 'RED', 2, 3, 5, 'Two-wheeler skid, no helmet', 'GCS 10, scalp laceration', v_doctor);
+    SELECT * INTO v_erv FROM emergency.visit WHERE id = v_erv.id;
+    ASSERT v_erv.triage_category = 'RED' AND v_erv.triaged_by = v_doctor, 'triage not applied to the visit';
+    ASSERT (SELECT gcs_total FROM emergency.triage WHERE visit_id = v_erv.id) = 10, 'GCS total';
+    RAISE NOTICE 'PASS  casualty visits are EMERGENCY encounters, triaged before disposal; unknown patients are described';
+
+    SELECT count(*) INTO v_count FROM audit.event_log WHERE entity_type = 'mlc';
+    INSERT INTO emergency.mlc (visit_id, encounter_id, patient_id, case_type, incident_at, brought_by_name, police_station,
+                               examining_doctor_id, examined_at, created_by)
+    VALUES (v_erv.id, v_e5, v_p3.id, 'ROAD_ACCIDENT', now() - interval '1 hour', '108 ambulance crew', 'Shivajinagar PS',
+            v_doctor, now(), 'smoke') RETURNING * INTO v_mlc;
+    ASSERT v_mlc.mlc_number ~ '^MLC/[0-9]{2}-[0-9]{2}/[0-9]{6}$', 'MLC number ' || v_mlc.mlc_number;
+    ASSERT (SELECT is_mlc AND mlc_number = v_mlc.mlc_number FROM clinical.encounter WHERE id = v_e5), 'encounter not flagged MLC';
+    INSERT INTO emergency.mlc_injury (mlc_id, injury_no, injury_type, body_site, size, weapon, nature)
+    VALUES (v_mlc.id, 1, 'LACERATION', 'Left parietal scalp', '4 x 1 cm, bone deep', 'BLUNT', 'PENDING');
+    BEGIN
+        INSERT INTO emergency.mlc_amendment (mlc_id, reason, content, author_id, recorded_by)
+        VALUES (v_mlc.id, 'Too early', 'Draft is edited instead', v_doctor, 'smoke');
+        RAISE EXCEPTION 'FAIL: amendment to a draft MLC';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    BEGIN
+        UPDATE emergency.mlc SET status = 'SIGNED', signed_at = now(), updated_by = 'smoke' WHERE id = v_mlc.id;
+        RAISE EXCEPTION 'FAIL: MLC signed before the police were informed';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    UPDATE emergency.mlc SET police_informed_at = now(), police_informed_to = 'HC 1123 (duty officer)', gd_entry_number = 'GD 45/2026',
+           examination = 'Conscious, disoriented; laceration as noted', opinion = 'Injury caused by blunt force; nature pending CT head',
+           status = 'SIGNED', signed_at = now(), updated_by = 'smoke'
+    WHERE id = v_mlc.id;
+    BEGIN
+        UPDATE emergency.mlc SET opinion = 'Rewritten', updated_by = 'smoke' WHERE id = v_mlc.id;
+        RAISE EXCEPTION 'FAIL: signed MLC changed';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        NULL;
+    END;
+    BEGIN
+        UPDATE emergency.mlc_injury SET nature = 'GRIEVOUS' WHERE mlc_id = v_mlc.id;
+        RAISE EXCEPTION 'FAIL: injury of a signed MLC changed';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        NULL;
+    END;
+    BEGIN
+        DELETE FROM emergency.mlc WHERE id = v_mlc.id;
+        RAISE EXCEPTION 'FAIL: MLC deleted';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        NULL;
+    END;
+    INSERT INTO emergency.mlc_amendment (mlc_id, reason, content, author_id, recorded_by)
+    VALUES (v_mlc.id, 'CT head reported', 'Injury 1: linear parietal fracture on CT: grievous', v_doctor, 'smoke');
+    ASSERT (SELECT count(*) FROM audit.event_log WHERE entity_type = 'mlc' AND entity_id = v_mlc.id::text) = 3,
+        'MLC open, sign and amendment not all audited';
+    ASSERT (SELECT count(*) FROM audit.event_log WHERE entity_type = 'mlc' AND entity_id = v_mlc.id::text
+            AND details::text ~* 'parietal|blunt|Shivajinagar') = 0, 'MLC audit details carry clinical or police detail';
+    RAISE NOTICE 'PASS  a signed MLC is immutable (amendments only) and every step is audited without its contents';
+
+    BEGIN
+        UPDATE patient.patient SET merged_into_id = v_p1.id, is_active = false WHERE id = v_p3.id;
+        UPDATE patient.patient SET merged_into_id = v_p2.id WHERE id = v_p3.id;
+        RAISE EXCEPTION 'FAIL: merge redirected';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        NULL;
+    END;
+    BEGIN
+        UPDATE patient.patient SET merged_into_id = v_p3.id, is_active = false WHERE id = v_p2.id;
+        RAISE EXCEPTION 'FAIL: merged into an inactive record';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        RAISE NOTICE 'PASS  an unidentified record merges once, into an active patient';
+    END;
+
+    ---------------------------------------------------------------- MIS views
+    PERFORM count(*) FROM mis.v_opd_visit;
+    PERFORM count(*) FROM mis.v_bed_stay;
+    PERFORM count(*) FROM mis.v_collection;
+    PERFORM count(*) FROM mis.v_due;
+    PERFORM count(*) FROM mis.v_claim;
+    PERFORM count(*) FROM mis.v_critical_result;
+    PERFORM count(*) FROM mis.v_emergency_visit;
+    ASSERT (SELECT sum(beds) FROM mis.v_ward_beds) = 50, 'MIS ward beds do not add up to 50';
+    INSERT INTO clinical.diagnosis (encounter_id, icd10_code, description, diagnosis_type, diagnosed_by)
+    VALUES (v_e5, 'A90', 'Dengue fever', 'PROVISIONAL', 'smoke');
+    ASSERT (SELECT notifiable_condition FROM mis.v_diagnosis WHERE icd10_code = 'A90' ORDER BY day DESC LIMIT 1) = 'Dengue',
+        'notifiable condition not flagged';
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'mis'
+               AND column_name ~ '(uhid|name|mobile|address|patient_id|abha)' AND column_name NOT IN
+               ('department_name', 'ward_name', 'payer_name', 'service_name')) THEN
+        RAISE EXCEPTION 'FAIL: an MIS view exposes a patient identifier';
+    END IF;
+    RAISE NOTICE 'PASS  MIS views aggregate without patient identifiers; IDSP-notifiable diagnoses are flagged';
 
     ---------------------------------------------------------------- audit
     INSERT INTO audit.event_log (actor, action, entity_type, entity_id, patient_id, service)

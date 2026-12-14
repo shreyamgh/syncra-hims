@@ -146,6 +146,16 @@ export interface DischargeSummary {
 
 // ---------------------------------------------------------------- ward indents
 
+export interface IssuedBatch {
+  batchId: string;
+  drugCode: string;
+  brandName: string;
+  batchNumber: string;
+  expiryDate: string;
+  issued: number;
+  returned: number;
+}
+
 export type IndentStatus = 'DRAFT' | 'SUBMITTED' | 'ISSUED' | 'CANCELLED';
 export type IndentPriority = 'ROUTINE' | 'URGENT' | 'STAT';
 export type IndentItemType = 'DRUG' | 'CONSUMABLE';
@@ -279,6 +289,10 @@ export const ward = {
     return api<Indent[]>(`/api/v1/pharmacy/indents${qs ? `?${qs}` : ''}`);
   },
   indent: (id: string) => api<Indent>(`/api/v1/pharmacy/indents/${enc(id)}`),
+  /** What an issued indent sent out, batch by batch, and how much has come back. */
+  issuedBatches: (id: string) => api<IssuedBatch[]>(`/api/v1/pharmacy/indents/${enc(id)}/batches`),
+  returnToStock: (id: string, lines: { batchId: string; quantity: number }[], reason?: string) =>
+    api<IssuedBatch[]>(`/api/v1/pharmacy/indents/${enc(id)}/returns`, { method: 'POST', body: { lines, reason } }),
   indentItems: (q: string, signal?: AbortSignal) => api<IndentItem[]>(`/api/v1/pharmacy/indents/items?q=${enc(q)}`, { signal }),
   raiseIndent: (input: IndentInput) => api<Indent>('/api/v1/pharmacy/indents', { method: 'POST', body: input }),
   replaceIndent: (indent: Indent, input: IndentInput) =>

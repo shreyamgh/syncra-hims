@@ -192,8 +192,13 @@ public class PharmacyService {
                 .toList();
     }
 
+    /**
+     * Dispenses a signed prescription FEFO from the OPD pharmacy. {@code chargeToAdmission}: the
+     * medicines go on the patient's current IPD bill (no pharmacy invoice), which the Billing
+     * Service picks up when the bill is refreshed.
+     */
     @Transactional
-    public Dispense dispense(UUID prescriptionId, List<DispenseInput> lines) {
+    public Dispense dispense(UUID prescriptionId, List<DispenseInput> lines, boolean chargeToAdmission) {
         Prescription rx = documents.lockPrescription(prescriptionId)
                 .orElseThrow(() -> ApiException.notFound("Prescription", prescriptionId));
         if (!"ISSUED".equals(documents.prescriptionStatus(prescriptionId))) {
@@ -206,7 +211,12 @@ public class PharmacyService {
         Store dispensary = store(DISPENSARY);
         UUID staff = staff();
         LocalDate today = time.today();
-        Created dispense = documents.dispense(prescriptionId, rx.patientId(), dispensary.id(), staff);
+        UUID admission = null;
+        if (chargeToAdmission) {
+            admission = documents.currentAdmission(rx.patientId()).orElseThrow(() -> ApiException.unprocessable("NOT_ADMITTED",
+                    rx.patientName() + " is not admitted now: these medicines are sold on a pharmacy invoice"));
+        }
+        Created dispense = documents.dispense(prescriptionId, rx.patientId(), dispensary.id(), staff, admission);
         for (DispenseInput line : lines) {
             DrugStock drug = requireDrug(line.drugId());
             if ("X".equals(drug.schedule())) {
@@ -233,6 +243,7 @@ public class PharmacyService {
         Map<String, Object> details = new LinkedHashMap<>();
         details.put("number", dispense.number());
         details.put("lines", lines.size());
+        details.put("charge", admission == null ? "counter" : "ipd_bill");
         audit.record(Action.CREATE, "dispense", dispense.id(), rx.patientId(), details);
         return documents.dispense(dispense.id()).orElseThrow();
     }
@@ -256,6 +267,53 @@ public class PharmacyService {
         stock.change(store.id(), batchId, quantity.negate());
         stock.movement(store.id(), batchId, quantity.negate(), "WRITE_OFF", null, reason.trim(), staff);
         audit.record(Action.UPDATE, "stock", batchId, null, Map.of("action", "write_off", "store", store.code()));
+    }
+
+    /**
+     * A stock count correction: {@code delta} units in (positive) or out (negative) of one batch in a
+     * store, with the reason. Expired stock is never counted back in (the database refuses it).
+     */
+    @Transactional
+    public void adjust(String storeCode, UUID batchId, BigDecimal delta, String reason) {
+        if (delta.signum() == 0) {
+            throw ApiException.unprocessable("NOTHING_TO_ADJUST", "Enter how many units to add or take away");
+        }
+        Store store = store(storeCode);
+        stock.batch(batchId).orElseThrow(() -> ApiException.notFound("Batch", batchId));
+        BigDecimal onHand = stock.onHand(store.id(), batchId);
+        if (delta.signum() < 0 && onHand.compareTo(delta.negate()) < 0) {
+            throw ApiException.unprocessable("MORE_THAN_ON_HAND", "Only " + onHand.stripTrailingZeros().toPlainString()
+                    + " of this batch are in the " + store.name().toLowerCase(Locale.ROOT));
+        }
+        UUID staff = staff();
+        stock.change(store.id(), batchId, delta);
+        stock.movement(store.id(), batchId, delta, "ADJUSTMENT", null, reason.trim(), staff);
+        audit.record(Action.UPDATE, "stock", batchId, null, Map.of("action", "adjustment", "store", store.code(),
+                "direction", delta.signum() > 0 ? "in" : "out"));
+    }
+
+    /** Stock sent back to the supplier it was received from (near expiry, expired, damaged, recalled). */
+    @Transactional
+    public Map<String, Object> returnToSupplier(String storeCode, UUID batchId, BigDecimal quantity, String reason) {
+        Store store = store(storeCode);
+        stock.batch(batchId).orElseThrow(() -> ApiException.notFound("Batch", batchId));
+        Created receipt = documents.receiptOf(batchId).orElseThrow(() -> ApiException.unprocessable("NO_RECEIPT",
+                "This batch was not received on a goods receipt, so there is no supplier to return it to"));
+        BigDecimal onHand = stock.onHand(store.id(), batchId);
+        if (onHand.compareTo(quantity) < 0) {
+            throw ApiException.unprocessable("MORE_THAN_ON_HAND", "Only " + onHand.stripTrailingZeros().toPlainString()
+                    + " of this batch are in the " + store.name().toLowerCase(Locale.ROOT));
+        }
+        UUID staff = staff();
+        stock.change(store.id(), batchId, quantity.negate());
+        stock.movement(store.id(), batchId, quantity.negate(), "SUPPLIER_RETURN", receipt.id(), reason.trim(), staff);
+        audit.record(Action.UPDATE, "stock", batchId, null, Map.of("action", "supplier_return", "store", store.code()));
+        return Map.of("supplier", receipt.number(), "quantity", quantity);
+    }
+
+    public List<DocumentRepository.LedgerEntry> ledger(UUID batchId) {
+        stock.batch(batchId).orElseThrow(() -> ApiException.notFound("Batch", batchId));
+        return documents.ledger(batchId);
     }
 
     public List<DocumentRepository.RegisterEntry> scheduleH1(LocalDate from, LocalDate to) {

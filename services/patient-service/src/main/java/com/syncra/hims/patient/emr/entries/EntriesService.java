@@ -28,7 +28,7 @@ public class EntriesService {
 
     /** Note types only a doctor writes. Radiology reports come through the imaging worklist. */
     static final Set<String> DOCTOR_NOTES = Set.of("HISTORY", "EXAMINATION", "PROCEDURE", "ADVICE", "DISCHARGE_SUMMARY");
-    static final Set<String> NOTE_TYPES = Set.of("HISTORY", "EXAMINATION", "PROGRESS", "PROCEDURE", "NURSING", "ADVICE",
+    static final Set<String> NOTE_TYPES = Set.of("HISTORY", "EXAMINATION", "PROGRESS", "PROCEDURE", "NURSING", "ADVICE", "RESUSCITATION",
             "DISCHARGE_SUMMARY", "OTHER");
 
     private final EntriesRepository repository;

@@ -1,6 +1,6 @@
 import { type FormEvent, Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { type Bill, type PaymentMode, printBill, rupees } from '../../api/frontoffice';
-import { type Batch, type Dispense, type Drug, type PendingPrescription, type RegisterEntry, type Requisition, endOfMonth, packExpiry, pharmacy } from '../../api/pharmacy';
+import { type Batch, type Dispense, type Drug, type LedgerEntry, type MovementKind, type PendingPrescription, type RegisterEntry, type Requisition, endOfMonth, packExpiry, pharmacy } from '../../api/pharmacy';
 import type { Session } from '../../auth/session';
 import type { DeskId } from '../../emr/diagnostics';
 import { DeskHeader, type Notice } from '../DeskHeader';
@@ -32,7 +32,10 @@ function ScheduleBadge({ schedule }: { schedule?: string }) {
  * receive goods, requisition, H1 register.
  */
 export function PharmacyDesk({ session, onDeskChange }: { session: Session; onDeskChange?(desk: DeskId): void }) {
-  const [tab, setTab] = useState<Tab>('counter');
+  // Pharmacists work the stock; administrators may look (stock, indents, the H1 register).
+  const canAct = session.roles.includes('PHARMACIST');
+  const tabs = canAct ? TABS : TABS.filter((t) => ['stock', 'indents', 'register'].includes(t.id));
+  const [tab, setTab] = useState<Tab>(canAct ? 'counter' : 'stock');
   const [notice, setNotice] = useState<Notice | null>(null);
   const [drugs, setDrugs] = useState<Drug[]>([]);
   const report = useCallback((e: unknown) => setNotice({ kind: 'error', text: e instanceof Error ? e.message : 'Something went wrong' }), []);
@@ -47,7 +50,7 @@ export function PharmacyDesk({ session, onDeskChange }: { session: Session; onDe
     <div className="flex h-full flex-col">
       <DeskHeader session={session} desk="pharmacy" onDeskChange={onDeskChange} notice={notice} />
       <nav role="tablist" aria-label="Pharmacy" className="flex shrink-0 gap-1 border-b border-slate-200 bg-white px-2">
-        {TABS.map((t) => (
+        {tabs.map((t) => (
           <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => { setTab(t.id); void loadDrugs(); }}
             className={`-mb-px flex h-8 items-center gap-1.5 whitespace-nowrap border-b-2 px-2 text-[12px] font-medium ${tab === t.id ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-600 hover:text-slate-900'}`}>
             {t.label}{t.id === 'stock' && alerts > 0 && <Badge tone="amber">{alerts}</Badge>}
@@ -59,10 +62,10 @@ export function PharmacyDesk({ session, onDeskChange }: { session: Session; onDe
         {tab === 'counter' && <Counter drugs={drugs} onError={report} onDone={(t) => { done(t); void loadDrugs(); }} />}
         {tab === 'indents' && (
           <div className="flex h-full">
-            <IndentsPanel mode="pharmacy" canRaise={false} canCancel canIssue onError={report} onDone={(t) => { done(t); void loadDrugs(); }} />
+            <IndentsPanel mode="pharmacy" canRaise={false} canCancel={canAct} canIssue={canAct} onError={report} onDone={(t) => { done(t); void loadDrugs(); }} />
           </div>
         )}
-        {tab === 'stock' && <Stock drugs={drugs} onError={report} onDone={(t) => { done(t); void loadDrugs(); }} />}
+        {tab === 'stock' && <Stock drugs={drugs} canAct={canAct} onError={report} onDone={(t) => { done(t); void loadDrugs(); }} />}
         {tab === 'receive' && <Receive drugs={drugs} onError={report} onDone={(t) => { done(t); void loadDrugs(); }} />}
         {tab === 'requisitions' && <Requisitions drugs={drugs} onError={report} onDone={(t) => { done(t); void loadDrugs(); }} />}
         {tab === 'register' && <Register onError={report} />}
@@ -94,7 +97,8 @@ function Counter({ drugs, onError, onDone }: { drugs: Drug[]; onError(e: unknown
             <li key={p.prescription.id}>
               <button type="button" onClick={() => setSelected(p)}
                 className={`w-full px-2 py-1.5 text-left hover:bg-slate-50 ${selected?.prescription.id === p.prescription.id ? 'bg-indigo-50' : ''}`}>
-                <div className="font-medium">{p.prescription.patientName} <span className="text-[11px] text-slate-500">{p.ageYears ?? '?'} y / {p.prescription.gender}</span></div>
+                <div className="font-medium">{p.prescription.patientName} <span className="text-[11px] text-slate-500">{p.ageYears ?? '?'} y / {p.prescription.gender}</span>
+                  {p.prescription.admissionNumber && <> <Badge tone="indigo" title={p.prescription.admissionNumber}>IPD{p.prescription.bedCode ? ` · ${p.prescription.bedCode}` : ''}</Badge></>}</div>
                 <div className="text-[11px] text-slate-500"><span className="font-mono">{p.prescription.uhid}</span> · {p.prescription.prescriber} · {p.items.length} item(s) · {when(p.prescription.issuedAt)}</div>
               </button>
             </li>
@@ -123,6 +127,8 @@ function DispenseForm({ rx, drugs, onError, onDone, onClose }: {
   })));
   const [dispense, setDispense] = useState<Dispense | null>(null);
   const [bill, setBill] = useState<Bill | null>(null);
+  // An admitted patient's medicines go on the IPD bill by default (no invoice at the counter).
+  const [toAdmission, setToAdmission] = useState(Boolean(rx.prescription.admissionNumber));
   const [payment, setPayment] = useState<{ mode: PaymentMode; reference: string }>({ mode: 'CASH', reference: '' });
   const [problems, setProblems] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -143,9 +149,10 @@ function DispenseForm({ rx, drugs, onError, onDone, onClose }: {
     if (found.length > 0) return;
     setBusy(true);
     try {
-      const result = await pharmacy.dispense(rx.prescription.id, chosen.map((l) => ({ prescriptionItemId: l.itemId, drugId: l.drugId, quantity: Number(l.quantity) })));
+      const result = await pharmacy.dispense(rx.prescription.id, chosen.map((l) => ({ prescriptionItemId: l.itemId, drugId: l.drugId, quantity: Number(l.quantity) })),
+        toAdmission);
       setDispense(result);
-      onDone(`Dispensed ${result.number}.`);
+      onDone(result.admissionNumber ? `Dispensed ${result.number}: charged to the IPD bill of ${result.admissionNumber}.` : `Dispensed ${result.number}.`);
     } catch (e) {
       onError(e);
     } finally {
@@ -206,7 +213,13 @@ function DispenseForm({ rx, drugs, onError, onDone, onClose }: {
             </tbody>
           </table>
           {problems.length > 0 && <ul role="alert" className="text-[12px] text-red-600">{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
-          <div className="flex justify-end gap-2">
+          <div className="flex items-center justify-end gap-2">
+            {rx.prescription.admissionNumber && (
+              <label className="mr-auto flex items-center gap-1 text-[12px]">
+                <input type="checkbox" checked={toAdmission} disabled={busy} onChange={(e) => setToAdmission(e.target.checked)} />
+                Charge to the IPD bill ({rx.prescription.admissionNumber}{rx.prescription.bedCode ? `, bed ${rx.prescription.bedCode}` : ''})
+              </label>
+            )}
             <button type="button" className="btn-ghost" disabled={busy} onClick={onClose}>Cancel</button>
             <button type="button" className="btn-primary" disabled={busy} onClick={() => void submit()}>Dispense</button>
           </div>
@@ -225,7 +238,13 @@ function DispenseForm({ rx, drugs, onError, onDone, onClose }: {
               <tr className="font-semibold"><td className="td" colSpan={5}>Total at MRP (GST included)</td><td className="td text-right tabular-nums">{rupees(dispense.total)}</td></tr>
             </tbody>
           </table>
-          {!bill ? (
+          {dispense.admissionNumber ? (
+            <div className="flex items-center gap-2">
+              <Badge tone="indigo">On IPD bill</Badge>
+              <span className="text-[12px]">Charged to {dispense.admissionNumber}: it appears on the inpatient bill when the billing counter refreshes it.</span>
+              <button type="button" className="btn-ghost ml-auto h-6" onClick={onClose}>Next patient</button>
+            </div>
+          ) : !bill ? (
             <div className="flex flex-wrap items-end gap-2">
               <label className="text-[11px] text-slate-500">Mode
                 <select className="field w-32" value={payment.mode} disabled={busy} onChange={(e) => setPayment({ ...payment, mode: e.target.value as PaymentMode })}>
@@ -254,18 +273,44 @@ function DispenseForm({ rx, drugs, onError, onDone, onClose }: {
 
 // ---------------------------------------------------------------- stock
 
-function Stock({ drugs, onError, onDone }: { drugs: Drug[]; onError(e: unknown): void; onDone(text: string): void }) {
+type StockAction = 'WRITE_OFF' | 'ADJUST' | 'RETURN';
+const ACTION_LABEL: Record<StockAction, string> = { WRITE_OFF: 'Write off', ADJUST: 'Adjust count', RETURN: 'Return to supplier' };
+const MOVEMENT_LABEL: Record<MovementKind, string> = {
+  RECEIPT: 'Received', TRANSFER_OUT: 'Transferred out', TRANSFER_IN: 'Transferred in', DISPENSE: 'Dispensed', RETURN: 'Returned by ward',
+  WRITE_OFF: 'Written off', WARD_ISSUE: 'Issued to ward', ADJUSTMENT: 'Count adjusted', SUPPLIER_RETURN: 'Returned to supplier',
+};
+
+function Stock({ drugs, canAct, onError, onDone }: { drugs: Drug[]; canAct: boolean; onError(e: unknown): void; onDone(text: string): void }) {
   const [alertsOnly, setAlertsOnly] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const [batches, setBatches] = useState<Batch[]>([]);
-  const [writeOff, setWriteOff] = useState<{ key: string; reason: string; quantity: string } | null>(null);
+  const [action, setAction] = useState<{ key: string; kind: StockAction; reason: string; quantity: string } | null>(null);
+  const [ledger, setLedger] = useState<{ batchId: string; entries: LedgerEntry[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const shown = drugs.filter((d) => !alertsOnly || d.belowReorder || d.expired > 0 || d.nearExpiry > 0);
   const now = today();
 
   const expand = async (drugId: string) => {
     setOpen(open === drugId ? null : drugId);
+    setLedger(null);
     if (open !== drugId) setBatches(await pharmacy.batches(drugId).catch((e) => { onError(e); return []; }));
+  };
+  const showLedger = (batchId: string) => {
+    if (ledger?.batchId === batchId) {
+      setLedger(null);
+      return;
+    }
+    void pharmacy.ledger(batchId).then((entries) => setLedger({ batchId, entries }), onError);
+  };
+  const run = (b: Batch) => {
+    if (!action) return;
+    const amount = Number(action.quantity);
+    const reason = action.reason.trim();
+    const call = action.kind === 'WRITE_OFF' ? pharmacy.writeOff(b.storeCode, b.batchId, amount, reason).then(() => `Wrote off ${qty(amount)} of batch ${b.batchNumber}.`)
+      : action.kind === 'ADJUST' ? pharmacy.adjust(b.storeCode, b.batchId, amount, reason).then(() => `Batch ${b.batchNumber}: count ${amount > 0 ? 'raised' : 'lowered'} by ${qty(Math.abs(amount))}.`)
+        : pharmacy.returnToSupplier(b.storeCode, b.batchId, amount, reason).then((r) => `Returned ${qty(amount)} of batch ${b.batchNumber} to ${r.supplier}.`);
+    setBusy(true);
+    void call.then((text) => { onDone(text); setAction(null); setOpen(null); }, onError).finally(() => setBusy(false));
   };
 
   return (
@@ -302,34 +347,52 @@ function Stock({ drugs, onError, onDone }: { drugs: Drug[]; onError(e: unknown):
                         {batches.map((b) => {
                           const key = `${b.storeCode}:${b.batchId}`;
                           const expired = b.expiryDate < now;
+                          const mine = action?.key === key ? action : null;
+                          const amount = Number(mine?.quantity);
+                          const valid = mine !== null && mine.reason.trim() !== '' && Number.isFinite(amount) && amount !== 0
+                            && (mine.kind === 'ADJUST' ? -amount <= b.quantity && !(expired && amount > 0) : amount > 0 && amount <= b.quantity);
                           return (
-                            <tr key={key} className={expired ? 'text-red-700' : ''}>
-                              <td className="td">{label(b.storeCode)}</td><td className="td font-mono">{b.batchNumber}</td>
-                              <td className="td">{packExpiry(b.expiryDate)}{expired && ' (expired)'}</td><td className="td text-right">{rupees(b.mrp)}</td><td className="td text-right">{qty(b.quantity)}</td>
-                              <td className="td text-right">
-                                {writeOff?.key === key ? (() => {
-                                  const amount = Number(writeOff.quantity);
-                                  const valid = writeOff.reason.trim() !== '' && amount > 0 && amount <= b.quantity;
-                                  return (
+                            <Fragment key={key}>
+                              <tr className={expired ? 'text-red-700' : ''}>
+                                <td className="td">{label(b.storeCode)}</td><td className="td font-mono">{b.batchNumber}</td>
+                                <td className="td">{packExpiry(b.expiryDate)}{expired && ' (expired)'}</td><td className="td text-right">{rupees(b.mrp)}</td><td className="td text-right">{qty(b.quantity)}</td>
+                                <td className="td text-right">
+                                  {mine ? (
                                     <span className="flex justify-end gap-1">
-                                      <input aria-label={`Quantity to write off from ${b.batchNumber}`} inputMode="decimal" className="field h-6 w-16 text-right" value={writeOff.quantity}
-                                        onChange={(e) => setWriteOff({ ...writeOff, quantity: e.target.value })} />
-                                      <input aria-label={`Reason to write off ${b.batchNumber}`} className="field h-6 w-44" maxLength={200} placeholder="Reason (e.g. expired, damaged)" value={writeOff.reason}
-                                        onChange={(e) => setWriteOff({ ...writeOff, reason: e.target.value })} />
-                                      <button type="button" className="btn-secondary h-6 text-red-700" disabled={busy || !valid} onClick={() => {
-                                        setBusy(true);
-                                        void pharmacy.writeOff(b.storeCode, b.batchId, amount, writeOff.reason.trim())
-                                          .then(() => { onDone(`Wrote off ${qty(amount)} of batch ${b.batchNumber}.`); setWriteOff(null); setOpen(null); }, onError)
-                                          .finally(() => setBusy(false));
-                                      }}>Write off</button>
-                                      <button type="button" className="btn-ghost h-6" onClick={() => setWriteOff(null)}>Cancel</button>
+                                      <input aria-label={`${ACTION_LABEL[mine.kind]}: quantity of ${b.batchNumber}`} inputMode="decimal" className="field h-6 w-16 text-right"
+                                        placeholder={mine.kind === 'ADJUST' ? '+/−' : ''} value={mine.quantity} onChange={(e) => setAction({ ...mine, quantity: e.target.value })} />
+                                      <input aria-label={`${ACTION_LABEL[mine.kind]}: reason for ${b.batchNumber}`} className="field h-6 w-48" maxLength={200} value={mine.reason}
+                                        placeholder={mine.kind === 'ADJUST' ? 'Reason (e.g. physical count)' : mine.kind === 'RETURN' ? 'Reason (e.g. near expiry, recall)' : 'Reason (e.g. expired, damaged)'}
+                                        onChange={(e) => setAction({ ...mine, reason: e.target.value })} />
+                                      <button type="button" className={`btn-secondary h-6 ${mine.kind === 'ADJUST' ? '' : 'text-red-700'}`} disabled={busy || !valid} onClick={() => run(b)}>{ACTION_LABEL[mine.kind]}</button>
+                                      <button type="button" className="btn-ghost h-6" onClick={() => setAction(null)}>Cancel</button>
                                     </span>
-                                  );
-                                })() : (
-                                  <button type="button" className="btn-ghost h-6" onClick={() => setWriteOff({ key, reason: expired ? 'Expired' : '', quantity: String(b.quantity) })}>Write off…</button>
-                                )}
-                              </td>
-                            </tr>
+                                  ) : (
+                                    <span className="flex justify-end gap-1">
+                                      <button type="button" className="btn-ghost h-6" aria-expanded={ledger?.batchId === b.batchId} onClick={() => showLedger(b.batchId)}>Ledger</button>
+                                      {canAct && <>
+                                        <button type="button" className="btn-ghost h-6" onClick={() => setAction({ key, kind: 'WRITE_OFF', reason: expired ? 'Expired' : '', quantity: String(b.quantity) })}>Write off…</button>
+                                        <button type="button" className="btn-ghost h-6" onClick={() => setAction({ key, kind: 'ADJUST', reason: '', quantity: '' })}>Adjust…</button>
+                                        <button type="button" className="btn-ghost h-6" onClick={() => setAction({ key, kind: 'RETURN', reason: expired ? 'Expired: for credit note' : '', quantity: String(b.quantity) })}>Return…</button>
+                                      </>}
+                                    </span>
+                                  )}
+                                </td>
+                              </tr>
+                              {ledger?.batchId === b.batchId && (
+                                <tr><td colSpan={6} className="px-2 pb-2">
+                                  <table className="w-full border-collapse bg-white text-[11px]" aria-label={`Ledger of ${b.batchNumber}`}>
+                                    <thead><tr className="border-b border-slate-200"><th className="th">When</th><th className="th">Movement</th><th className="th">Store</th>
+                                      <th className="th text-right">Qty</th><th className="th">Against</th><th className="th">Reason</th><th className="th">By</th></tr></thead>
+                                    <tbody className="divide-y divide-slate-100">{ledger.entries.map((m) => (
+                                      <tr key={m.id}><td className="td">{when(m.at)}</td><td className="td">{MOVEMENT_LABEL[m.kind] ?? label(m.kind)}</td><td className="td">{m.store}</td>
+                                        <td className={`td text-right tabular-nums ${m.quantity < 0 ? 'text-red-700' : 'text-emerald-700'}`}>{m.quantity > 0 ? '+' : ''}{qty(m.quantity)}</td>
+                                        <td className="td font-mono">{m.reference ?? ''}</td><td className="td">{m.reason ?? ''}</td><td className="td">{m.staff}</td></tr>
+                                    ))}</tbody>
+                                  </table>
+                                </td></tr>
+                              )}
+                            </Fragment>
                           );
                         })}
                       </tbody>
@@ -341,6 +404,7 @@ function Stock({ drugs, onError, onDone }: { drugs: Drug[]; onError(e: unknown):
           ))}
         </tbody>
       </table>
+      <p className="mt-1 text-[11px] text-slate-500">Expired stock can only be written off or returned to its supplier: the database refuses to dispense, issue, transfer or count it back in.</p>
     </section>
   );
 }

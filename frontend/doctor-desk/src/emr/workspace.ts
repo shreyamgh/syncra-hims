@@ -20,6 +20,7 @@ export const NOTE_TYPE_LABEL: Record<NoteType, string> = {
   ADVICE: 'Advice',
   DISCHARGE_SUMMARY: 'Discharge summary',
   RADIOLOGY_REPORT: 'Radiology report',
+  RESUSCITATION: 'Resuscitation note',
   OTHER: 'Other',
 };
 

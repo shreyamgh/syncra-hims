@@ -58,9 +58,15 @@ public class WardIndentService {
     private final HospitalTime time;
     private final CurrentUser currentUser;
     private final JdbcClient jdbc;
+    private final com.syncra.hims.pharmacy.DocumentRepository documents;
+    private final com.syncra.hims.common.audit.AuditService audit;
 
     public WardIndentService(WardIndentRepository indents, StockRepository stock, PharmacyProperties properties,
-                             HospitalTime time, CurrentUser currentUser, JdbcClient jdbc) {
+                             HospitalTime time, CurrentUser currentUser, JdbcClient jdbc,
+                             com.syncra.hims.pharmacy.DocumentRepository documents,
+                             com.syncra.hims.common.audit.AuditService audit) {
+        this.documents = documents;
+        this.audit = audit;
         this.indents = indents;
         this.stock = stock;
         this.properties = properties;
@@ -197,6 +203,52 @@ public class WardIndentService {
         }
         indents.markIssued(id, time.now(), staff, currentUser.subject());
         return get(id);
+    }
+
+    /** What an issued indent sent out, batch by batch, and how much has come back. */
+    public List<com.syncra.hims.pharmacy.DocumentRepository.IssuedBatch> issuedBatches(UUID id) {
+        get(id);
+        return documents.issuedBatches(id);
+    }
+
+    /**
+     * Unused medicines the ward sends back: at most what the indent issued of each batch, into the
+     * store that issued them, as RETURN movements against the indent. Expired stock is written off.
+     */
+    @Transactional
+    public List<com.syncra.hims.pharmacy.DocumentRepository.IssuedBatch> returnToStock(UUID id, Map<UUID, BigDecimal> byBatch,
+                                                                                    String reason) {
+        Map.Entry<String, Long> state = indents.lock(id).orElseThrow(() -> ApiException.notFound("Indent", id));
+        if (!"ISSUED".equals(state.getKey())) {
+            throw ApiException.conflict("INDENT_NOT_ISSUED", "Only medicines issued on an indent come back against it");
+        }
+        Indent indent = get(id);
+        Map<UUID, com.syncra.hims.pharmacy.DocumentRepository.IssuedBatch> issued = new java.util.HashMap<>();
+        documents.issuedBatches(id).forEach(b -> issued.put(b.batchId(), b));
+        LocalDate today = time.today();
+        Store store = store(indent.store());
+        UUID staff = staff();
+        for (Map.Entry<UUID, BigDecimal> e : byBatch.entrySet()) {
+            var batch = issued.get(e.getKey());
+            if (batch == null) {
+                throw ApiException.unprocessable("NOT_ISSUED", "That batch was not issued on " + indent.number());
+            }
+            BigDecimal left = batch.issued().subtract(batch.returned());
+            if (e.getValue().compareTo(left) > 0) {
+                throw ApiException.unprocessable("MORE_THAN_ISSUED", batch.brandName() + " batch " + batch.batchNumber()
+                        + ": only " + left.stripTrailingZeros().toPlainString() + " can come back on this indent");
+            }
+            if (batch.expiryDate().isBefore(today)) {
+                throw ApiException.unprocessable("EXPIRED_RETURN", batch.brandName() + " batch " + batch.batchNumber()
+                        + " has expired: it is written off, not returned to stock");
+            }
+            stock.change(store.id(), e.getKey(), e.getValue());
+            stock.movement(store.id(), e.getKey(), e.getValue(), "RETURN", id,
+                    blankToNull(reason) == null ? "Returned from " + indent.wardCode() : reason.trim(), staff);
+        }
+        audit.record(com.syncra.hims.common.audit.AuditService.Action.UPDATE, "ward_indent", id, null,
+                Map.of("action", "return_to_stock", "number", indent.number(), "batches", byBatch.size()));
+        return documents.issuedBatches(id);
     }
 
     // ------------------------------------------------------------------ helpers

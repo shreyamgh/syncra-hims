@@ -53,7 +53,7 @@ spring:
         - id: patient-service
           uri: ${SYNCRA_ROUTES_PATIENT_SERVICE_URI:http://localhost:8081}
           predicates:
-            - Path=/api/v1/patients/**,/api/v1/opd/**,/api/v1/ipd/**,/api/v1/emr/**
+            - Path=/api/v1/patients/**,/api/v1/opd/**,/api/v1/ipd/**,/api/v1/emr/**,/api/v1/ot/**,/api/v1/emergency/**,/api/v1/mis/**
           filters:
             - name: CircuitBreaker
               args:

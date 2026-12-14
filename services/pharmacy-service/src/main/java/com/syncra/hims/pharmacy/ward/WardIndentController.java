@@ -83,6 +83,12 @@ public class WardIndentController {
     public record IssueRequest(@NotEmpty @Size(max = 50) List<@Valid IssueLine> lines) {
     }
 
+    public record ReturnLine(@NotNull UUID batchId, @NotNull @DecimalMin("0.01") @DecimalMax("10000") BigDecimal quantity) {
+    }
+
+    public record ReturnRequest(@NotEmpty @Size(max = 50) List<@Valid ReturnLine> lines, @Size(max = 200) String reason) {
+    }
+
     private final WardIndentService indents;
 
     public WardIndentController(WardIndentService indents) {
@@ -144,6 +150,26 @@ public class WardIndentController {
             }
         }
         return tagged(indents.issue(id, quantities), HttpStatus.OK);
+    }
+
+    @GetMapping("/{id}/batches")
+    @PreAuthorize(Roles.INDENT_VIEW)
+    public List<com.syncra.hims.pharmacy.DocumentRepository.IssuedBatch> issuedBatches(@PathVariable UUID id) {
+        return indents.issuedBatches(id);
+    }
+
+    /** Unused medicines received back from the ward (the pharmacist checks them in). */
+    @PostMapping("/{id}/returns")
+    @PreAuthorize(Roles.PHARMACIST)
+    public List<com.syncra.hims.pharmacy.DocumentRepository.IssuedBatch> returnToStock(@PathVariable UUID id,
+                                                                                    @Valid @RequestBody ReturnRequest request) {
+        Map<UUID, BigDecimal> byBatch = new LinkedHashMap<>();
+        for (ReturnLine line : request.lines()) {
+            if (byBatch.put(line.batchId(), line.quantity()) != null) {
+                throw ApiException.unprocessable("DUPLICATE_LINE", "A batch appears twice");
+            }
+        }
+        return indents.returnToStock(id, byBatch, request.reason());
     }
 
     private static ResponseEntity<Indent> tagged(Indent indent, HttpStatus status) {

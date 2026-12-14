@@ -280,7 +280,62 @@ public class IpdBillingService {
             bills.addLine(bill.id(), rate, rate.serviceName(), day, BigDecimal.ONE, BigDecimal.ZERO, null,
                     "SERVICE_ORDER", order.orderId(), actor);
         }
+
+        // Theatre: OT time (wheels in to wheels out, each started hour), the anaesthesia given, and
+        // the consumables logged during surgery.
+        for (CareContext.Surgery surgery : context.unbilledSurgeries(admission.admissionId())) {
+            LocalDate day = time.dateOf(surgery.wheelsIn());
+            long minutes = java.time.Duration.between(surgery.wheelsIn(), surgery.wheelsOut()).toMinutes();
+            BigDecimal hours = BigDecimal.valueOf(Math.max(1, (minutes + 59) / 60));
+            Rate theatre = tariffs.requireRate(bill.tariffPlanId(), "OT-HR", category, day);
+            bills.addLine(bill.id(), theatre, BillingSupport.trim200("OT charges — " + surgery.theatre() + ", "
+                    + surgery.procedure() + " (" + surgery.bookingNumber() + ")"), day, hours, BigDecimal.ZERO, null,
+                    "OT_BOOKING", surgery.bookingId(), actor);
+            String code = anaesthesiaCode(surgery.technique(), surgery.anaesthetist());
+            if (code != null) {
+                Rate anaesthesia = tariffs.requireRate(bill.tariffPlanId(), code, category, day);
+                bills.addLine(bill.id(), anaesthesia, BillingSupport.trim200(anaesthesia.serviceName() + " ("
+                        + surgery.bookingNumber() + ")"), day, BigDecimal.ONE, BigDecimal.ZERO, null, "OT_BOOKING",
+                        surgery.bookingId(), actor);
+            }
+        }
+        for (CareContext.Consumable used : context.unbilledConsumables(admission.admissionId())) {
+            LocalDate day = time.dateOf(used.loggedAt());
+            Rate rate = tariffs.requireRate(bill.tariffPlanId(), used.serviceCode(), category, day);
+            bills.addLine(bill.id(), rate, BillingSupport.trim200(rate.serviceName() + " (" + used.bookingNumber() + ")"), day,
+                    used.quantity(), BigDecimal.ZERO, null, "OT_CONSUMABLE", used.id(), actor);
+        }
+
+        // Medicines the pharmacy dispensed against this admission, at MRP (GST included), as on
+        // a pharmacy invoice.
+        java.util.List<CareContext.Medicine> medicines = context.unbilledMedicines(admission.admissionId());
+        if (!medicines.isEmpty()) {
+            UUID medicinesService = context.activeService("PHM-DRUG")
+                    .orElseThrow(() -> ApiException.unprocessable("NO_PHARMACY_SERVICE", "The medicines service PHM-DRUG is missing"));
+            for (CareContext.Medicine m : medicines) {
+                BigDecimal taxable = PharmacyBillingService.taxableUnitPrice(m.mrp(), m.gstRate());
+                Rate rate = new Rate(medicinesService, "PHM-DRUG", "Medicines", "PHARMACY", m.hsn(), "PER_UNIT", null,
+                        taxable, m.gstRate());
+                String description = m.brandName() + (m.strength() == null ? "" : " " + m.strength()) + " · batch "
+                        + m.batchNumber() + " · exp " + java.time.format.DateTimeFormatter.ofPattern("MM/yyyy").format(m.expiryDate());
+                bills.addLine(bill.id(), rate, BillingSupport.trim200(description), time.dateOf(m.dispensedAt()), m.quantity(),
+                        BigDecimal.ZERO, null, "DISPENSE_LINE", m.lineId(), actor);
+            }
+        }
         cover(bill.id());
+    }
+
+    /** GA, regional (spinal, epidural, block) or local/sedation; local anaesthesia by the surgeon alone is not charged. */
+    static String anaesthesiaCode(String technique, boolean anaesthetist) {
+        if (technique == null) {
+            return null;
+        }
+        return switch (technique) {
+            case "GA" -> "ANS-GA";
+            case "SPINAL", "EPIDURAL", "REGIONAL" -> "ANS-RA";
+            case "LOCAL", "SEDATION" -> anaesthetist ? "ANS-LA" : null;
+            default -> null;
+        };
     }
 
     private BillRepository.Header openBill(CareContext.Admission admission) {

@@ -1,6 +1,7 @@
 package com.syncra.hims.billing.bill;
 
 import com.syncra.hims.billing.bill.BedDayCalculator.Stay;
+import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -33,6 +34,20 @@ public class CareContext {
 
     public record Patient(UUID id, String uhid, String name, String gender, LocalDate dateOfBirth, String mobile,
                           String address) {
+    }
+
+    /** A completed surgery of the stay not yet on a bill: theatre time and the anaesthesia given. */
+    public record Surgery(UUID bookingId, String bookingNumber, String theatre, String procedure, Instant wheelsIn,
+                          Instant wheelsOut, String technique, boolean anaesthetist) {
+    }
+
+    /** A theatre consumable of a completed surgery not yet on a bill. */
+    public record Consumable(UUID id, String serviceCode, String bookingNumber, BigDecimal quantity, Instant loggedAt) {
+    }
+
+    /** A medicine dispensed against the admission (charged to its bill), not yet on a bill. */
+    public record Medicine(UUID lineId, String brandName, String strength, String hsn, String batchNumber, LocalDate expiryDate,
+                           BigDecimal quantity, BigDecimal mrp, BigDecimal gstRate, Instant dispensedAt) {
     }
 
     public record Order(UUID orderId, String serviceCode, String serviceName, Instant orderedAt) {
@@ -116,6 +131,72 @@ public class CareContext {
     }
 
     /** Investigation/procedure orders of an encounter not yet charged on a live bill. */
+    public Optional<UUID> activeService(String code) {
+        return jdbc.sql("SELECT id FROM billing.service WHERE code = :code AND is_active").param("code", code)
+                .query(UUID.class).optional();
+    }
+
+    public List<Surgery> unbilledSurgeries(UUID admissionId) {
+        return jdbc.sql("""
+                SELECT b.id, b.booking_number, t.code AS theatre, b.procedure_name, b.wheels_in_at, b.wheels_out_at,
+                       COALESCE(ar.technique, b.planned_anaesthesia) AS technique,
+                       (COALESCE(ar.anaesthetist_id, b.anaesthetist_id) IS NOT NULL) AS anaesthetist
+                FROM ot.booking AS b
+                JOIN ot.theatre AS t ON t.id = b.theatre_id
+                LEFT JOIN ot.anaesthesia_record AS ar ON ar.booking_id = b.id
+                WHERE b.admission_id = :admission AND b.status = 'COMPLETED'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM billing.bill_item AS i JOIN billing.bill AS bl ON bl.id = i.bill_id
+                      WHERE i.source_type = 'OT_BOOKING' AND i.source_id = b.id AND bl.status <> 'CANCELLED')
+                ORDER BY b.wheels_in_at
+                """)
+                .param("admission", admissionId)
+                .query((rs, n) -> new Surgery(rs.getObject("id", UUID.class), rs.getString("booking_number"),
+                        rs.getString("theatre"), rs.getString("procedure_name"), instant(rs, "wheels_in_at"),
+                        instant(rs, "wheels_out_at"), rs.getString("technique"), rs.getBoolean("anaesthetist")))
+                .list();
+    }
+
+    public List<Consumable> unbilledConsumables(UUID admissionId) {
+        return jdbc.sql("""
+                SELECT c.id, s.code, b.booking_number, c.quantity, c.logged_at
+                FROM ot.consumable_use AS c
+                JOIN ot.booking AS b ON b.id = c.booking_id
+                JOIN billing.service AS s ON s.id = c.service_id
+                WHERE b.admission_id = :admission AND b.status = 'COMPLETED'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM billing.bill_item AS i JOIN billing.bill AS bl ON bl.id = i.bill_id
+                      WHERE i.source_type = 'OT_CONSUMABLE' AND i.source_id = c.id AND bl.status <> 'CANCELLED')
+                ORDER BY c.logged_at, s.code
+                """)
+                .param("admission", admissionId)
+                .query((rs, n) -> new Consumable(rs.getObject("id", UUID.class), rs.getString("code"),
+                        rs.getString("booking_number"), rs.getBigDecimal("quantity"), instant(rs, "logged_at")))
+                .list();
+    }
+
+    public List<Medicine> unbilledMedicines(UUID admissionId) {
+        return jdbc.sql("""
+                SELECT l.id, dr.brand_name, dr.strength, dr.hsn_code, bt.batch_number, bt.expiry_date, l.quantity, l.mrp,
+                       l.gst_rate, d.dispensed_at
+                FROM pharmacy.dispense AS d
+                JOIN pharmacy.dispense_line AS l ON l.dispense_id = d.id
+                JOIN pharmacy.drug AS dr ON dr.id = l.drug_id
+                JOIN pharmacy.batch AS bt ON bt.id = l.batch_id
+                WHERE d.admission_id = :admission
+                  AND NOT EXISTS (
+                      SELECT 1 FROM billing.bill_item AS i JOIN billing.bill AS bl ON bl.id = i.bill_id
+                      WHERE i.source_type = 'DISPENSE_LINE' AND i.source_id = l.id AND bl.status <> 'CANCELLED')
+                ORDER BY d.dispensed_at, dr.brand_name
+                """)
+                .param("admission", admissionId)
+                .query((rs, n) -> new Medicine(rs.getObject("id", UUID.class), rs.getString("brand_name"),
+                        rs.getString("strength"), rs.getString("hsn_code"), rs.getString("batch_number"),
+                        rs.getDate("expiry_date").toLocalDate(), rs.getBigDecimal("quantity"), rs.getBigDecimal("mrp"),
+                        rs.getBigDecimal("gst_rate"), instant(rs, "dispensed_at")))
+                .list();
+    }
+
     public List<Order> unbilledOrders(UUID encounterId) {
         return jdbc.sql("""
                 SELECT o.id, s.code, s.name, o.ordered_at

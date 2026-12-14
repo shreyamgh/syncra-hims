@@ -180,6 +180,28 @@ class GatewaySecurityTest {
     }
 
     @Test
+    void theatreEmergencyAndMisRequestsAreRoutedToThePatientServiceForTheirDesks() {
+        record Case(String path, String allowed, String refused) {
+        }
+        for (Case c : List.of(
+                new Case("/api/v1/ot/bookings?date=2026-12-20", "NURSE", "RECEPTIONIST"),
+                new Case("/api/v1/emergency/board", "RECEPTIONIST", "PHARMACIST"),
+                new Case("/api/v1/emergency/mlc?from=2026-12-01&to=2026-12-20", "MRD_OFFICER", "BILLING_CLERK"),
+                new Case("/api/v1/mis/opd?from=2026-12-01&to=2026-12-07", "MRD_OFFICER", "DOCTOR"))) {
+            client.get().uri(c.path())
+                    .headers(h -> h.setBearerAuth(token(SECRET, AUDIENCE, inOneHour(), c.allowed())))
+                    .exchange()
+                    .expectStatus().isEqualTo(503)
+                    .expectBody().jsonPath("$.service").isEqualTo("patient-service");
+            client.get().uri(c.path())
+                    .headers(h -> h.setBearerAuth(token(SECRET, AUDIENCE, inOneHour(), c.refused())))
+                    .exchange()
+                    .expectStatus().isForbidden();
+            client.get().uri(c.path()).exchange().expectStatus().isUnauthorized();
+        }
+    }
+
+    @Test
     void billingRequestsAreRoutedToTheBillingService() {
         client.get().uri("/api/v1/billing/tariffs")
                 .headers(h -> h.setBearerAuth(token(SECRET, AUDIENCE, inOneHour(), "BILLING_CLERK")))

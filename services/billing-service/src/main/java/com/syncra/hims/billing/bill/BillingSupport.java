@@ -56,6 +56,11 @@ public class BillingSupport {
         };
     }
 
+    /** A bill line description fits the column (200 characters). */
+    public static String trim200(String text) {
+        return text.length() > 200 ? text.substring(0, 200) : text;
+    }
+
     public static String dayRange(LocalDate first, LocalDate last) {
         return first.equals(last) ? DAY.format(first) : DAY.format(first) + " – " + DAY.format(last);
     }

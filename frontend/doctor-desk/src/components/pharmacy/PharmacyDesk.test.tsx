@@ -28,7 +28,13 @@ const PENDING: PendingPrescription[] = [{
     { item: { id: 'i2', lineNo: 2, drugText: 'Cefixime 200 mg tablet', dose: '1 tablet', frequency: 'BD', durationDays: 5 }, suggested: TAXIM, suggestedQuantity: 10 },
     { item: { id: 'i3', lineNo: 3, drugText: 'Steam inhalation', frequency: 'BD' } },
   ],
+}, {
+  prescription: { id: 'rx-2', uhid: 'SYNC-20261121-0009', patientName: 'Meena Joshi', gender: 'F', prescriber: 'Dr Anil Mehta', encounterType: 'IPD',
+    issuedAt: '2026-11-21T07:00:00Z', admissionId: 'adm-4', admissionNumber: 'ADM/26-27/000004', bedCode: 'GFW-03' },
+  ageYears: 63,
+  items: [{ item: { id: 'i9', lineNo: 1, drugId: 'pcm', drugText: 'Paracetamol 650 mg', dose: '1 tablet', frequency: 'TDS', durationDays: 2 }, suggested: DOLO, suggestedQuantity: 6 }],
 }];
+const ADMIN: Session = { token: 't', subject: 'dev.admin', roles: ['ADMINISTRATOR'], expiresAt: Date.now() + 3_600_000 };
 
 function mockGateway() {
   calls = [];
@@ -39,6 +45,13 @@ function mockGateway() {
     const json = (payload: unknown, status = 200) => new Response(payload === undefined ? null : JSON.stringify(payload), { status });
     if (url === '/api/v1/pharmacy/drugs') return json([MOX, TAXIM, DOLO]);
     if (url === '/api/v1/pharmacy/prescriptions') return json(PENDING);
+    if (url === '/api/v1/pharmacy/dispenses' && method === 'POST' && body.prescriptionId === 'rx-2') {
+      return json({
+        id: 'dsp-2', number: 'DSP/26-27/000013', prescriptionId: 'rx-2', uhid: 'SYNC-20261121-0009', patientName: 'Meena Joshi', prescriber: 'Dr Anil Mehta',
+        dispensedBy: 'Nandini Shetty', dispensedAt: '2026-11-21T07:10:00Z', total: 12, admissionNumber: body.chargeToAdmission ? 'ADM/26-27/000004' : undefined,
+        lines: [{ id: 'l9', prescriptionItemId: 'i9', drugCode: 'PCM-650', brandName: 'Dolo 650', batchNumber: 'DL1101', expiryDate: '2027-06-30', quantity: 6, unit: 'tablet', mrp: 2, gstRate: 12, amount: 12 }],
+      }, 201);
+    }
     if (url === '/api/v1/pharmacy/dispenses' && method === 'POST') {
       return json({
         id: 'dsp-1', number: 'DSP/26-27/000012', prescriptionId: 'rx-1', uhid: 'SYNC-20261121-0004', patientName: 'Arjun Nair', prescriber: 'Dr Anil Mehta',
@@ -62,7 +75,15 @@ function mockGateway() {
         { batchId: 'bt-new', drugId: 'cfx', drugCode: 'CFX-200', brandName: 'Taxim-O', batchNumber: 'TX0912', expiryDate: '2026-12-31', mrp: 15, storeCode: 'DISPENSARY', quantity: 6 },
       ]);
     }
-    if (url === '/api/v1/pharmacy/write-offs') return json(undefined, 204);
+    if (url === '/api/v1/pharmacy/write-offs' || url === '/api/v1/pharmacy/adjustments') return json(undefined, 204);
+    if (url === '/api/v1/pharmacy/supplier-returns') return json({ supplier: 'Medplus Distributors', quantity: body.quantity }, 201);
+    if (url === '/api/v1/pharmacy/batches/bt-new/ledger') {
+      return json([
+        { id: 3, store: 'OPD Pharmacy', kind: 'DISPENSE', quantity: -4, reference: 'DSP/26-27/000011', staff: 'Nandini Shetty', at: '2026-11-20T06:00:00Z' },
+        { id: 2, store: 'OPD Pharmacy', kind: 'TRANSFER_IN', quantity: 10, reference: 'REQ/26-27/000001', staff: 'Nandini Shetty', at: '2026-11-19T06:00:00Z' },
+        { id: 1, store: 'Main store', kind: 'RECEIPT', quantity: 50, reference: 'GRN/26-27/000004', staff: 'Nandini Shetty', at: '2026-11-18T06:00:00Z' },
+      ]);
+    }
     if (url === '/api/v1/pharmacy/receipts') return json({ id: 'grn-1', number: 'GRN/26-27/000007' }, 201);
     if (url === '/api/v1/pharmacy/requisitions' && method === 'GET') {
       return json([{ id: 'req-1', number: 'REQ/26-27/000002', requestingStore: 'DISPENSARY', issuingStore: 'MAIN', status: 'REQUESTED', requestedBy: 'Nandini Shetty', requestedAt: '2026-11-21T04:00:00Z',
@@ -115,6 +136,7 @@ describe('Pharmacy desk', () => {
     expect(sent('POST', '/api/v1/pharmacy/dispenses')[0]!.body).toEqual({
       prescriptionId: 'rx-1',
       lines: [{ prescriptionItemId: 'i1', drugId: 'amx', quantity: 15 }, { prescriptionItemId: 'i2', drugId: 'cfx', quantity: 6 }],
+      chargeToAdmission: false,
     });
 
     const dispensed = await screen.findByRole('region', { name: 'Dispensed' });
@@ -149,9 +171,9 @@ describe('Pharmacy desk', () => {
     const batches = await screen.findByRole('table', { name: 'Batches of Taxim-O' });
     expect(within(batches).getByText('01/2026 (expired)')).toBeInTheDocument();
     await user.click(within(batches).getAllByRole('button', { name: 'Write off…' })[0]!);
-    const amount = within(batches).getByRole('textbox', { name: 'Quantity to write off from TX0101' });
+    const amount = within(batches).getByRole('textbox', { name: 'Write off: quantity of TX0101' });
     expect(amount).toHaveValue('20');
-    expect(within(batches).getByRole('textbox', { name: 'Reason to write off TX0101' })).toHaveValue('Expired');
+    expect(within(batches).getByRole('textbox', { name: 'Write off: reason for TX0101' })).toHaveValue('Expired');
     await user.clear(amount);
     await user.type(amount, '25');
     expect(within(batches).getByRole('button', { name: 'Write off' })).toBeDisabled();
@@ -205,5 +227,80 @@ describe('Pharmacy desk', () => {
     await user.click(within(req).getByRole('button', { name: 'Issue from main store' }));
     await waitFor(() => expect(sent('POST', '/api/v1/pharmacy/requisitions/req-1/issue')).toHaveLength(1));
     expect(await screen.findByRole('status')).toHaveTextContent('REQ/26-27/000002 part-issued');
+  });
+});
+
+describe('Pharmacy: inpatients, the stock ledger and read-only access', () => {
+  it('charges an admitted patient\'s medicines to the IPD bill instead of a counter invoice', async () => {
+    const user = userEvent.setup();
+    render(<PharmacyDesk session={PHARMACIST} />);
+    const waiting = await screen.findByRole('region', { name: 'Prescriptions waiting' });
+    expect(within(waiting).getByText('IPD · GFW-03')).toBeInTheDocument();
+    await user.click(within(waiting).getByText('Meena Joshi'));
+    const charge = screen.getByRole('checkbox', { name: /Charge to the IPD bill \(ADM\/26-27\/000004, bed GFW-03\)/ });
+    expect(charge).toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Dispense' }));
+    await waitFor(() => expect(sent('POST', '/api/v1/pharmacy/dispenses')).toHaveLength(1));
+    expect(sent('POST', '/api/v1/pharmacy/dispenses')[0]!.body).toMatchObject({ prescriptionId: 'rx-2', chargeToAdmission: true });
+    const dispensed = await screen.findByRole('region', { name: 'Dispensed' });
+    expect(dispensed).toHaveTextContent('Charged to ADM/26-27/000004');
+    expect(within(dispensed).queryByRole('button', { name: 'Invoice and receive' })).not.toBeInTheDocument();
+    expect(sent('POST', '/api/v1/billing/pharmacy-sales')).toHaveLength(0);
+  });
+
+  it('corrects a count with a reason, returns stock to its supplier and shows the batch ledger', async () => {
+    const user = userEvent.setup();
+    render(<PharmacyDesk session={PHARMACIST} />);
+    await user.click(screen.getByRole('tab', { name: /Stock & alerts/ }));
+    const stock = await screen.findByRole('table', { name: 'Stock by medicine' });
+    await user.click(await within(stock).findByRole('row', { name: 'Taxim-O' }));
+    const batches = await screen.findByRole('table', { name: 'Batches of Taxim-O' });
+
+    // A count correction goes either way but needs its reason, and never takes more than is there.
+    await user.click(within(batches).getAllByRole('button', { name: 'Adjust…' })[1]!);
+    const amount = within(batches).getByRole('textbox', { name: 'Adjust count: quantity of TX0912' });
+    await user.type(amount, '-7');
+    await user.type(within(batches).getByRole('textbox', { name: 'Adjust count: reason for TX0912' }), 'Physical count: 5');
+    expect(within(batches).getByRole('button', { name: 'Adjust count' })).toBeDisabled();
+    await user.clear(amount);
+    await user.type(amount, '-1');
+    await user.click(within(batches).getByRole('button', { name: 'Adjust count' }));
+    await waitFor(() => expect(sent('POST', '/api/v1/pharmacy/adjustments')).toHaveLength(1));
+    expect(sent('POST', '/api/v1/pharmacy/adjustments')[0]!.body).toEqual({ store: 'DISPENSARY', batchId: 'bt-new', quantity: -1, reason: 'Physical count: 5' });
+
+    // The expired batch goes back to its supplier.
+    await user.click(await within(stock).findByRole('row', { name: 'Taxim-O' }));
+    const again = await screen.findByRole('table', { name: 'Batches of Taxim-O' });
+    await user.click(within(again).getAllByRole('button', { name: 'Return…' })[0]!);
+    expect(within(again).getByRole('textbox', { name: 'Return to supplier: reason for TX0101' })).toHaveValue('Expired: for credit note');
+    await user.click(within(again).getByRole('button', { name: 'Return to supplier' }));
+    await waitFor(() => expect(sent('POST', '/api/v1/pharmacy/supplier-returns')).toHaveLength(1));
+    expect(sent('POST', '/api/v1/pharmacy/supplier-returns')[0]!.body)
+      .toEqual({ store: 'MAIN', batchId: 'bt-old', quantity: 20, reason: 'Expired: for credit note' });
+    expect(await screen.findByRole('status')).toHaveTextContent('Returned 20 of batch TX0101 to Medplus Distributors.');
+
+    await user.click(await within(stock).findByRole('row', { name: 'Taxim-O' }));
+    const third = await screen.findByRole('table', { name: 'Batches of Taxim-O' });
+    await user.click(within(third).getAllByRole('button', { name: 'Ledger' })[1]!);
+    const ledger = await screen.findByRole('table', { name: 'Ledger of TX0912' });
+    expect(within(ledger).getAllByRole('row').map((r) => r.textContent)).toEqual([
+      expect.stringContaining('Movement'),
+      expect.stringMatching(/Dispensed.*-4.*DSP\/26-27\/000011/),
+      expect.stringMatching(/Transferred in.*\+10.*REQ/),
+      expect.stringMatching(/Received.*\+50.*GRN/),
+    ]);
+  });
+
+  it('lets an administrator look at stock, indents and the H1 register without acting on them', async () => {
+    const user = userEvent.setup();
+    render(<PharmacyDesk session={ADMIN} />);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual([expect.stringContaining('Ward indents'),
+      expect.stringContaining('Stock & alerts'), 'H1 register']);
+    const stock = await screen.findByRole('table', { name: 'Stock by medicine' });
+    await user.click(await within(stock).findByRole('row', { name: 'Taxim-O' }));
+    const batches = await screen.findByRole('table', { name: 'Batches of Taxim-O' });
+    expect(within(batches).getAllByRole('button', { name: 'Ledger' })).toHaveLength(2);
+    expect(within(batches).queryByRole('button', { name: /Write off|Adjust|Return/ })).not.toBeInTheDocument();
+    expect(sent('GET', '/api/v1/pharmacy/prescriptions')).toHaveLength(0);
   });
 });

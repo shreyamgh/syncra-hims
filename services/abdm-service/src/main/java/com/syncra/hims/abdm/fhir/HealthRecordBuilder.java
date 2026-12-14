@@ -1337,6 +1337,7 @@ public class HealthRecordBuilder {
             case "NURSING" -> "Nursing note";
             case "ADVICE" -> "Advice";
             case "RADIOLOGY_REPORT" -> "Radiology report";
+            case "RESUSCITATION" -> "Resuscitation note";
             default -> "Clinical note";
         };
     }

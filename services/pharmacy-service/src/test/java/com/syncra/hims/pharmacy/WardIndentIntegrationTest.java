@@ -111,6 +111,22 @@ class WardIndentIntegrationTest extends PharmacyTestSupport {
 
         postJson(url + "/cancel", Map.of("reason", "Late"), NURSE)
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("INDENT_CLOSED"));
+
+        // Unused tablets come back from the ward: at most what went out, batch by batch, into the
+        // store that issued them (the pharmacist checks them in).
+        JsonNode batches = body(get(url + "/batches", NURSE).andExpect(status().isOk()));
+        assertThat(batches.findValuesAsText("batchNumber")).containsExactly("PCM-SOON-" + suffix, "PCM-LATE-" + suffix);
+        String late = batches.get(1).path("batchId").asText();
+        assertThat(batches.get(1).path("issued").decimalValue()).isEqualByComparingTo("2");
+        postJson(url + "/returns", Map.of("lines", List.of(Map.of("batchId", late, "quantity", 1))), NURSE)
+                .andExpect(status().isForbidden());
+        postJson(url + "/returns", Map.of("lines", List.of(Map.of("batchId", late, "quantity", 3))), PHARMACIST)
+                .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.code").value("MORE_THAN_ISSUED"));
+        postJson(url + "/returns", Map.of("lines", List.of(Map.of("batchId", late, "quantity", 2)), "reason", "Patient discharged"),
+                PHARMACIST).andExpect(status().isOk()).andExpect(jsonPath("$[1].returned").value(2));
+        assertThat(onHand("MAIN", "PCM-LATE-" + suffix)).isEqualByComparingTo("50");
+        postJson(url + "/returns", Map.of("lines", List.of(Map.of("batchId", late, "quantity", 1))), PHARMACIST)
+                .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.code").value("MORE_THAN_ISSUED"));
         get("/api/v1/pharmacy/indents?ward=PED", DOCTOR).andExpect(status().isOk())
                 .andExpect(jsonPath("$[*].number", Matchers.hasItem(draft.get("number").asText())));
         get("/api/v1/pharmacy/indents", as("test.reception", "RECEPTIONIST")).andExpect(status().isForbidden());

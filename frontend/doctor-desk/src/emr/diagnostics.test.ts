@@ -14,15 +14,15 @@ const row = (analyte: AnalyteTemplate, value: string, flag: ResultRow['flag'] = 
 
 describe('desks', () => {
   it('opens the desks that match the roles', () => {
-    expect(desksFor(['DOCTOR'])).toEqual(['doctor', 'ward']);
-    expect(desksFor(['NURSE'])).toEqual(['doctor', 'ward', 'lab']);
+    expect(desksFor(['DOCTOR'])).toEqual(['doctor', 'ward', 'emergency', 'ot']);
+    expect(desksFor(['NURSE'])).toEqual(['doctor', 'ward', 'lab', 'emergency', 'ot']);
     expect(desksFor(['LAB_TECHNICIAN'])).toEqual(['lab']);
     expect(desksFor(['RADIOGRAPHER'])).toEqual(['imaging']);
     expect(desksFor(['BILLING_CLERK'])).toEqual(['front', 'billing']);
-    expect(desksFor(['RECEPTIONIST'])).toEqual(['front', 'billing']);
+    expect(desksFor(['RECEPTIONIST'])).toEqual(['front', 'billing', 'emergency']);
     expect(desksFor(['PHARMACIST'])).toEqual(['pharmacy']);
-    expect(desksFor(['MRD_OFFICER'])).toEqual([]);
-    expect(desksFor(['ADMINISTRATOR'])).toEqual(['ward', 'front', 'billing', 'admin']);
+    expect(desksFor(['MRD_OFFICER'])).toEqual(['mis']);
+    expect(desksFor(['ADMINISTRATOR'])).toEqual(['ward', 'front', 'billing', 'pharmacy', 'admin', 'emergency', 'ot', 'mis']);
   });
 });
 

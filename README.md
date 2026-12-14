@@ -19,11 +19,11 @@ modelled on C-DAC's e-Sushrut architecture.
 | 10 | ABDM Milestone 3 (this hospital as HIU) and all eight ABDM record types, with coded lab results | **Done** (simulated ABDM) |
 | 11 | Nursing station: 50-bed ward board and housekeeping, bedside charting and MAR, structured discharge summary, ward indents to the pharmacy | **Done** |
 | 12 | Billing & cash counter desk; fixed-price packages; CGHS / PM-JAY / insurance policies and claims; payer split in the FHIR Invoice | **Done** |
+| 13 | Operation theatre (slots, PAC gate, anaesthesia and intra-operative records, consumables on the IPD bill); emergency & casualty with triage and the MLC register; inpatient medicines on the IPD bill, stock adjustments and returns; MIS dashboards | **Done** |
 
-**In the specification but not built yet:** operation theatre scheduling, the emergency
-department, insurance / TPA claims, a DICOM Modality Worklist for the scanners, Camunda
-workflows, and telemedicine. ABHA creation by biometric or demographic authentication is
-also not built (OTP only).
+**In the specification but not built yet:** a DICOM Modality Worklist for the scanners,
+Camunda workflows, and telemedicine. ABHA creation by biometric or demographic
+authentication is also not built (OTP only).
 
 ## Quick start
 
@@ -94,7 +94,7 @@ classes are in [`docs/class-diagram.md`](docs/class-diagram.md).
 
 ## Database schema (Step 2)
 
-`database/init-schema.sql` defines 42 tables and 4 views in 11 schemas, one per
+`database/init-schema.sql` defines 92 tables and 15 views in 14 schemas, one per
 area of the hospital:
 
 | Schema | Contents |
@@ -104,7 +104,10 @@ area of the hospital:
 | `clinical` | encounters, vitals, complaints, diagnoses, notes, allergies, prescriptions, investigation orders, CDSS alerts, dictation provenance |
 | `opd` | daily token queue per department (`v_queue_today`) |
 | `ipd` | 7 wards, 50 beds, admissions, bed assignments (`v_bed_board`) |
-| `pharmacy` | drug formulary (the CDSS knowledge base ships with the AI service) |
+| `pharmacy` | formulary, batches, stock per store, the append-only stock ledger, goods receipts, requisitions, dispenses, ward indents |
+| `ot` | the two theatre suites, bookings, pre-anaesthesia check-ups, anaesthesia and intra-operative records, amendments, consumables |
+| `emergency` | casualty visits, triage history, the medico-legal case register with injuries and amendments |
+| `mis` | read-only views for the dashboards (no patient identifiers) and the IDSP notifiable-condition list |
 | `billing` | service catalogue, tariff plans and rates, bills, receipts (`v_bill_balance`) |
 | `imaging` | index of Orthanc studies, kept current from Orthanc's change log |
 | `abdm` | ABHA verifications, care contexts, consents, health-information transfers |
@@ -122,10 +125,18 @@ The database itself enforces the rules that must never break, whichever service 
   audit log can't be edited. Corrections are made by amendment, cancellation or voiding.
 - Bill totals are calculated from line items. Discounts need an approver.
 - Aadhaar numbers can't be stored. Identity goes through ABHA.
+- Expired stock is never dispensed, issued to a ward, transferred or counted back in;
+  it is only written off or returned to its supplier.
+- OT slots don't overlap in a theatre, for a surgeon or for a patient; surgery starts
+  only on a valid pre-anaesthesia clearance and closes only on the signed
+  intra-operative record.
+- A signed medico-legal case is immutable (amendments only) and every step of it is
+  written to the audit log by the database.
 
 When a rule is broken, the database raises one of four custom error codes, which
 services map to HTTP responses: `SYN01` record is locked, `SYN02` numbering is
-exhausted, `SYN03` bed unavailable, `SYN04` workflow step out of order.
+exhausted, `SYN03` bed or OT slot unavailable (`BED_UNAVAILABLE` or `SLOT_UNAVAILABLE`),
+`SYN04` workflow step out of order.
 
 The seed data includes 13 departments, the 50-bed layout and a self-pay tariff with
 **indicative** prices. Review the ward layout and prices before go-live.
@@ -146,7 +157,7 @@ computed one, `MANUAL` where no range applies). A trigger accepts them only for 
 order whose sample is collected, for that order's patient and test, and never changes
 or removes them once written.
 
-`make test-db` runs 83 checks of these rules as the application's database user
+`make test-db` runs 94 checks of these rules as the application's database user
 and rolls everything back afterwards.
 
 ### How initialisation runs
@@ -190,6 +201,10 @@ PostgreSQL is configured with `log_parameter_max_length=0` so that bound values
   browser's cookies are not forwarded, Orthanc's `WWW-Authenticate` and `Set-Cookie`
   never reach the browser, and an Orthanc 401/403 (its credentials refused) becomes a
   502, so staff are never prompted for the PACS password.
+- **Desk routes.** The gateway also checks roles at the edge for the newer desks:
+  `/api/v1/ot/**` doctors, nurses and administrators; `/api/v1/emergency/**` doctors,
+  nurses, receptionists, administrators and the MRD; `/api/v1/mis/**` administrators and
+  the MRD. The Patient Service checks each action again.
 - **Rate limiting.** Redis token bucket, 25 req/s with a burst of 50 per user. It
   fails open if Redis is down. The PACS route isn't rate-limited because viewers
   fetch frames in bursts.
@@ -668,8 +683,10 @@ write `audit.event_log` rows.
 ## Pharmacy
 
 `services/pharmacy-service` (port 8084, behind the gateway) and the **Pharmacy** desk
-for pharmacists. Stock is kept by batch and expiry in two stores, the main store and the
-OPD pharmacy counter; every movement is written to an append-only ledger.
+for pharmacists (administrators see stock, indents and the H1 register, read-only).
+Stock is kept by batch and expiry in two stores, the main store and the OPD pharmacy
+counter; every movement is written to an append-only ledger. The database refuses to
+dispense, issue, transfer or count in an expired batch (`SYN04`).
 
 - **Receive goods**: a supplier invoice (supplier, number, date) with one line per batch:
   expiry month, quantity, free quantity, purchase rate and MRP per dispensing unit.
@@ -683,21 +700,113 @@ OPD pharmacy counter; every movement is written to an append-only ledger.
   refused (it needs the narcotics register). **Invoice and receive** issues a GST
   invoice at MRP through the Billing Service (`PHB/` numbers; taxable value = MRP ÷
   (1 + GST rate)), takes the payment and prints.
+- **Inpatients**: a prescription for an admitted patient shows the admission and bed, and
+  its medicines are charged to the IPD bill by default (`chargeToAdmission`): no counter
+  invoice; the Billing Service adds them, at MRP with GST, when the IPD bill is refreshed.
 - **Stock & alerts**: stock per medicine in each store, earliest expiry, and alerts for
   stock below the reorder level, batches expiring within 90 days and expired batches.
-  A batch is written off (all or part) with a reason.
+  Per batch: **write off** (all or part), **adjust** a physical count up or down
+  (`POST /api/v1/pharmacy/adjustments`), **return to supplier** against the goods receipt it
+  came on (`POST …/supplier-returns`, allowed for expired stock), and the **ledger**
+  (`GET …/batches/{id}/ledger`): every movement with the GRN, requisition, dispense or
+  indent it was against. Each needs a reason.
 - **H1 register**: every Schedule H1 supply with prescriber, patient, drug, batch and
   quantity (Drugs and Cosmetics Rules 1945, rule 65(3)).
 - **Ward indents**: indents sent by the wards, STAT and urgent first. Issue a quantity for
   each line, at most what was asked and 0 for an item that can't be supplied. Medicines
   leave the chosen store earliest expiry first as `WARD_ISSUE` movements against the
   indent. A shortage stops the issue and says how much is in date. An indent can also be
-  declined with a reason. Endpoints: `GET /api/v1/pharmacy/indents?ward=&status=`,
-  `GET …/indents/items?q=`, `POST …/indents`, `PUT …/indents/{id}` (`If-Match`),
-  `POST …/{id}/submit`, `…/{id}/cancel`, `…/{id}/issue`.
+  declined with a reason. Unused medicines come back from the ward against the issued
+  indent, batch by batch, at most what it issued, into the store that issued them
+  (`RETURN` movements; expired ones are written off instead). Endpoints:
+  `GET /api/v1/pharmacy/indents?ward=&status=`, `GET …/indents/items?q=`,
+  `POST …/indents`, `PUT …/indents/{id}` (`If-Match`), `POST …/{id}/submit`,
+  `…/{id}/cancel`, `…/{id}/issue`, `GET …/{id}/batches`, `POST …/{id}/returns`.
 
 The formulary seeded in `init-schema.sql` (16 common OPD medicines with schedules, GST
 rates and reorder levels) is a starter list for the hospital's pharmacist to review.
+
+## Operation theatre
+
+The **OT** desk (doctors, nurses, administrators; `/api/v1/ot/**` on the Patient Service)
+runs the two theatre suites seeded in `ot.theatre` (`OT-1`, `OT-2`).
+
+- **Day board**: every booking of the day by theatre, with patient, bed, procedure and
+  side, surgeon and anaesthetist, PAC status and progress.
+- **Book a slot** for an admitted patient (day care included): theatre, start and
+  duration, procedure and side, priority, surgeon, assistant, anaesthetist, planned
+  anaesthesia. The database refuses a slot that overlaps another in the same theatre,
+  or the surgeon's or the patient's other surgery (`SYN03`, `409 SLOT_UNAVAILABLE`,
+  naming the clash). A scheduled slot can be moved or cancelled with a reason.
+- **Pre-anaesthesia check-up** (doctors): ASA class, Mallampati, comorbidities, the
+  checklist (allergies, investigations, anaesthesia consent), planned anaesthesia,
+  outcome (fit, fit with risk, unfit, deferred) and how long it stays valid (up to 30
+  days). Append-only: the latest one decides. **Wheels in** is refused by the database
+  without a valid clearance (`SYN04`).
+- **During surgery** (OT floor): incision and closure times, consumables from the
+  service master (logged or removed only while surgery is in progress), and **wheels
+  out**, refused until the surgeon has signed the intra-operative record.
+- **Anaesthesia record** (the anaesthetist) and **intra-operative record** (the surgeon,
+  with the WHO Surgical Safety Checklist and the swab/needle/instrument count; a count
+  discrepancy needs its explanation). Final once signed; corrections are amendments.
+- **Charges**: once surgery is completed, the IPD bill picks up OT time (each started
+  hour from wheels in to wheels out, `OT-HR`), the anaesthesia given (`ANS-GA`,
+  `ANS-RA`, `ANS-LA`; local anaesthesia by the surgeon alone is not charged) and each
+  consumable, once. A package that includes OT charges (laparoscopic cholecystectomy)
+  covers them. Rates are **indicative** seed values.
+
+## Emergency & casualty
+
+The **Casualty** desk (doctors, nurses, receptionists, administrators;
+`/api/v1/emergency/**`) works from one board, RED first, then YELLOW, untriaged and
+GREEN, longest waiting first; it refreshes every 20 s.
+
+- **Rapid registration**: an existing UHID, a new patient (name, gender, age), or an
+  **unidentified** patient described for later identification ("male, about 35,
+  tattoo on right forearm"). Each attendance is an EMERGENCY encounter with an `ERV/`
+  number.
+- **Triage** (doctors and nurses): RED, YELLOW or GREEN with the key findings, GCS (all
+  three components or none) and the mechanism of injury; re-triage keeps the history.
+  Vitals and signed **resuscitation notes** go on the casualty encounter like any
+  other clinical record.
+- **Medico-legal case register** (written and signed by the examining doctor): case
+  type, incident time and place, who brought the patient, police station, when and to
+  whom the police were informed, GD and FIR numbers, identification marks, history,
+  injuries (type, site, size, weapon, nature), examination and opinion. Opening an MLC
+  marks the encounter medico-legal. It is signed only once the police are informed and
+  the examination and opinion are written; a signed MLC never changes (amendments
+  only), is never deleted, and the database audits every step without copying its
+  contents into the log. Reading one is audited too. The register is open to doctors,
+  nurses, administrators and the MRD.
+- **Identification**: an unidentified patient's real details are recorded on the same
+  UHID; if they turn out to be registered already, the emergency record is merged
+  into that UHID (the episode stays filed where it was written; care continues under
+  the surviving record).
+- **Disposition**, after triage: **admit to a bed** (one step: an EMERGENCY admission,
+  medico-legal if an MLC is open), **to theatre** (admits, a bed optional, and books an
+  emergency OT slot), or discharged, referred, LAMA, absconded or died (with a note).
+  The visit and its encounter close; a closed visit never changes.
+
+## MIS dashboards
+
+The **MIS** desk (administrators and the MRD; `/api/v1/mis/**`) reads the `mis` views,
+which carry dates, departments, wards, codes and amounts only. Each report is
+audited with its name and period, never a patient.
+
+- **OPD**: visits, new and follow-up, no-shows, median and 90th-percentile wait to
+  consultation and average consultation time, by department and by day.
+- **IPD & beds**: beds occupied now; occupancy over the period by ward (occupied
+  bed-hours ÷ available bed-hours), bed-days, admissions, discharges, deaths, LAMA,
+  average length of stay and bed turnover (discharges per bed).
+- **Revenue**: collections and refunds by bill type (OPD, IPD, pharmacy) and payment
+  mode, self-pay versus schemes and insurers, net collections by day, pending dues on
+  final bills, and scheme/insurance claims by payer and status.
+- **Surveillance**: coded diagnoses by ICD-10 category and chapter, a weekly trend of
+  the commonest five, IDSP / IHIP **notifiable conditions** (dengue, malaria, typhoid,
+  TB…; the list in `mis.notifiable_condition` is a starter to review with the district
+  surveillance officer), critical lab values with the median time to the call, and
+  casualty attendances by triage category with medico-legal cases.
+
 
 ## ABDM (Step 6)
 
@@ -907,15 +1016,15 @@ the `hiStatus` values an HIU reports (`OK` / `ERRORED` here).
 
 ```bash
 make test           # all of the below except test-db (about 15 minutes)
-make test-gateway   # 19 tests: auth, audience/expiry/signature, CB fallback, CORS, request id, dictation roles, routes, sign-in, PACS viewer cookie, PACS proxy against a stand-in Orthanc (service credentials only, no cookie forwarded, no credential prompt), ABDM callbacks and data push
-make test-patient   # 64 tests: domain rules, lab range flagging + API/EMR tests (registration and ETag edits, diagnoses, notes, orders, server-side result flags stored per value and final, critical-result call log, vaccinations, PACS index, CDSS at signing, MAR, structured discharge summary, bed released before discharge, go-live readiness and range sign-off) against a real Postgres 16
+make test-gateway   # 20 tests: auth, audience/expiry/signature, CB fallback, CORS, request id, dictation roles, routes (OT, casualty, MLC and MIS by role), sign-in, PACS viewer cookie, PACS proxy against a stand-in Orthanc (service credentials only, no cookie forwarded, no credential prompt), ABDM callbacks and data push
+make test-patient   # 69 tests: domain rules, lab range flagging + API/EMR tests (registration and ETag edits, diagnoses, notes, orders, server-side result flags stored per value and final, critical-result call log, vaccinations, PACS index, CDSS at signing, MAR, structured discharge summary, bed released before discharge, go-live readiness and range sign-off, OT slots/PAC gate/theatre records/consumables, casualty registration/triage/MLC/identify and merge/admit and theatre transfer, MIS aggregates without identifiers) against a real Postgres 16
 make test-iam       # 6 tests: password rules, sign-in, lockout, refresh rotation and reuse, administration
-make test-pharmacy  # 7 tests: goods receipt rules, FEFO requisition and dispensing, never expired stock, Schedule X, write-off, H1 register, ward indents (FEFO issue, shortage, decline, audit)
-make test-billing   # 20 tests: bed-day census, package coverage, rounding, amount in words; OPD/IPD/payment/print API tests; OPD slip preview; packages (inclusions, allowances, split bed-days, discounts); PM-JAY claim lifecycle and payer/patient split; package and payer masters; pharmacy GST invoice at MRP
+make test-pharmacy  # 9 tests: goods receipt rules, FEFO requisition and dispensing, never expired stock, Schedule X, write-off, count adjustments, supplier returns, batch ledger, inpatient medicines on the IPD bill, H1 register, ward indents (FEFO issue, shortage, decline, audit, returns)
+make test-billing   # 22 tests: bed-day census, package coverage, rounding, amount in words; OPD/IPD/payment/print API tests; OPD slip preview; packages (inclusions, allowances, split bed-days, discounts); PM-JAY claim lifecycle and payer/patient split; package and payer masters; pharmacy GST invoice at MRP; OT time, anaesthesia, consumables and ward medicines on the IPD bill once, covered by a package
 make test-abdm      # 64 tests: Fidelius vs reference vectors, FHIR validation of all eight record types, coded lab values (one Observation per stored value, its interval), structured discharge summary, insured IPD invoice (payer, split, package inclusions; audited export), ABHA OTP and Aadhaar enrolment, Scan & Share, HIP- and patient-initiated linking, consent, encrypted transfer, HIU consent and data push, callback auth
 make test-ai        # 66 tests: extraction (incl. diagnoses, ICD-10), CDSS rules, pause segmentation, dictation protocol, health
-make test-web       # 150 tests: Doctor Desk flows, billing counter (OPD preview and slip, packages, advances, payer share, claim settlement, discounts, voids, cancellation refused, cards never Aadhaar, package master), nursing station (ward board, housekeeping, admit, transfer errors, vitals, MAR, discharge summary, death, indents), orders/notes/allergies/vaccinations (given here, from the card, not given, expired vial, entered in error), go-live readiness and sign-off, records from other hospitals, lab and imaging desks, critical calls, front office (search, duplicates side by side, ETag edits, ABHA OTP and Aadhaar enrolment, Scan & Share, OPD queue), waiting-area display, administration, pharmacy (incl. issuing ward indents), sign-in; + production build
-make test-db        # 77 schema checks as the app role (postgres must be running; rolled back)
+make test-web       # 162 tests: Doctor Desk flows, billing counter (OPD preview and slip, packages, advances, payer share, claim settlement, discounts, voids, cancellation refused, cards never Aadhaar, package master), nursing station (ward board, housekeeping, admit, transfer errors, vitals, MAR, discharge summary, death, indents), orders/notes/allergies/vaccinations (given here, from the card, not given, expired vial, entered in error), go-live readiness and sign-off, records from other hospitals, lab and imaging desks, critical calls, front office (search, duplicates side by side, ETag edits, ABHA OTP and Aadhaar enrolment, Scan & Share, OPD queue), waiting-area display, administration, pharmacy (incl. issuing ward indents, inpatient charging, count adjustment, supplier return, ledger, read-only for administrators), OT desk (board, PAC gate, roles, booking clash), casualty desk (unidentified registration, triage with GCS, MLC), MIS (OPD, IPD, surveillance), sign-in; + production build
+make test-db        # 94 schema checks as the app role (postgres must be running; rolled back)
 ```
 
 ## Notes
@@ -928,7 +1037,8 @@ make test-db        # 77 schema checks as the app role (postgres must be running
   packages, payers and claims in `database/upgrades/2026-12-billing-packages-claims.sql`,
   and the per-value lab observations and range sign-off in
   `database/upgrades/2026-12-lab-observations-signoff.sql` (it moves stored values out of
-  the old `result_values` column, then drops it);
+  the old `result_values` column, then drops it), and the operation theatre, casualty,
+  MIS and pharmacy ledger changes in `database/upgrades/2026-12-ot-emergency-mis.sql`;
   run each once, in that order, as the schema owner (instructions in the files). Adopt Flyway (or
   similar) before go-live so a hospital's data is upgraded in place.
 - **Spring Boot 3.2.12** is used as specified. The 3.2 line no longer gets

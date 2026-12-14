@@ -11,6 +11,9 @@ import { LoginGate } from './components/LoginGate';
 import { QueueDisplay } from './components/QueueDisplay';
 import { WardDesk } from './components/ward/WardDesk';
 import { BillingDesk } from './components/billing/BillingDesk';
+import { EmergencyDesk } from './components/emergency/EmergencyDesk';
+import { MisDesk } from './components/mis/MisDesk';
+import { OtDesk } from './components/ot/OtDesk';
 import { type DeskId, desksFor } from './emr/diagnostics';
 
 const DESK_KEY = 'syncra.desk';
@@ -67,6 +70,12 @@ export function App() {
       return <PharmacyDesk session={session} onDeskChange={change} />;
     case 'admin':
       return <AdminDesk session={session} onDeskChange={change} />;
+    case 'emergency':
+      return <EmergencyDesk session={session} onDeskChange={change} />;
+    case 'ot':
+      return <OtDesk session={session} onDeskChange={change} />;
+    case 'mis':
+      return <MisDesk session={session} onDeskChange={change} />;
     default:
       return <LoginGate />;
   }

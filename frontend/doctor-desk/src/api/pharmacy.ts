@@ -57,6 +57,10 @@ export interface PendingPrescription {
     prescriberRegistration?: string;
     encounterType: string;
     issuedAt: string;
+    /** The patient's current admission: medicines can go on its IPD bill. */
+    admissionId?: string;
+    admissionNumber?: string;
+    bedCode?: string;
   };
   ageYears?: number;
   items: { item: PrescriptionItem; suggested?: Drug; suggestedQuantity?: number }[];
@@ -88,8 +92,25 @@ export interface Dispense {
   dispensedBy: string;
   dispensedAt: string;
   billId?: string;
+  /** Set when the medicines were charged to this admission's IPD bill (no pharmacy invoice). */
+  admissionNumber?: string;
   lines: DispenseLine[];
   total: number;
+}
+
+export type MovementKind = 'RECEIPT' | 'TRANSFER_OUT' | 'TRANSFER_IN' | 'DISPENSE' | 'RETURN' | 'WRITE_OFF' | 'WARD_ISSUE'
+  | 'ADJUSTMENT' | 'SUPPLIER_RETURN';
+
+/** One line of a batch's stock ledger (newest first). */
+export interface LedgerEntry {
+  id: number;
+  store: string;
+  kind: MovementKind;
+  quantity: number;
+  reference?: string;
+  reason?: string;
+  staff: string;
+  at: string;
 }
 
 export interface Requisition {
@@ -137,8 +158,14 @@ export const pharmacy = {
   drugs: (q?: string) => api<Drug[]>(`/api/v1/pharmacy/drugs${q ? `?q=${enc(q)}` : ''}`),
   batches: (drugId: string) => api<Batch[]>(`/api/v1/pharmacy/batches?drugId=${enc(drugId)}`),
   pending: () => api<PendingPrescription[]>('/api/v1/pharmacy/prescriptions'),
-  dispense: (prescriptionId: string, lines: { prescriptionItemId?: string; drugId: string; quantity: number }[]) =>
-    api<Dispense>('/api/v1/pharmacy/dispenses', { method: 'POST', body: { prescriptionId, lines } }),
+  dispense: (prescriptionId: string, lines: { prescriptionItemId?: string; drugId: string; quantity: number }[], chargeToAdmission = false) =>
+    api<Dispense>('/api/v1/pharmacy/dispenses', { method: 'POST', body: { prescriptionId, lines, chargeToAdmission } }),
+  /** A stock count correction: positive in, negative out, with the reason. */
+  adjust: (store: string, batchId: string, quantity: number, reason: string) =>
+    api<void>('/api/v1/pharmacy/adjustments', { method: 'POST', body: { store, batchId, quantity, reason } }),
+  returnToSupplier: (store: string, batchId: string, quantity: number, reason: string) =>
+    api<{ supplier: string; quantity: number }>('/api/v1/pharmacy/supplier-returns', { method: 'POST', body: { store, batchId, quantity, reason } }),
+  ledger: (batchId: string) => api<LedgerEntry[]>(`/api/v1/pharmacy/batches/${enc(batchId)}/ledger`),
   receive: (receipt: { supplier: string; invoiceNumber: string; invoiceDate: string; lines: ReceiptLine[] }) =>
     api<{ id: string; number: string }>('/api/v1/pharmacy/receipts', { method: 'POST', body: receipt }),
   requisitions: () => api<Requisition[]>('/api/v1/pharmacy/requisitions'),

@@ -33,7 +33,7 @@ public class PharmacyBillingService {
 
     private static final DateTimeFormatter EXPIRY = DateTimeFormatter.ofPattern("MM/yyyy");
 
-    private record Dispense(UUID id, String number, UUID patientId, UUID encounterId, UUID billId) {
+    private record Dispense(UUID id, String number, UUID patientId, UUID encounterId, UUID billId, UUID admissionId) {
     }
 
     private record Line(UUID id, String brandName, String strength, String hsn, String batchNumber, LocalDate expiryDate,
@@ -64,13 +64,17 @@ public class PharmacyBillingService {
     @Transactional
     public BillView sell(UUID dispenseId, PaymentInput payment) {
         Dispense dispense = jdbc.sql("""
-                SELECT d.id, d.dispense_number, d.patient_id, rx.encounter_id, d.bill_id
+                SELECT d.id, d.dispense_number, d.patient_id, rx.encounter_id, d.bill_id, d.admission_id
                 FROM pharmacy.dispense d JOIN clinical.prescription rx ON rx.id = d.prescription_id
                 WHERE d.id = :id FOR UPDATE OF d
                 """).param("id", dispenseId).query((rs, n) -> new Dispense(rs.getObject("id", UUID.class),
                         rs.getString("dispense_number"), rs.getObject("patient_id", UUID.class),
-                        rs.getObject("encounter_id", UUID.class), rs.getObject("bill_id", UUID.class))).optional()
+                        rs.getObject("encounter_id", UUID.class), rs.getObject("bill_id", UUID.class),
+                        rs.getObject("admission_id", UUID.class))).optional()
                 .orElseThrow(() -> ApiException.notFound("Dispense", dispenseId));
+        if (dispense.admissionId() != null) {
+            throw ApiException.conflict("ON_IPD_BILL", "These medicines are charged to the patient's IPD bill");
+        }
         if (dispense.billId() != null) {
             throw new ApiException(HttpStatus.CONFLICT, "ALREADY_BILLED", "This dispense is already billed",
                     Map.of("billId", dispense.billId()));

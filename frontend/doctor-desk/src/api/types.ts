@@ -131,7 +131,7 @@ export interface RecordedCdssAlert {
 
 export type NoteType =
   | 'HISTORY' | 'EXAMINATION' | 'PROGRESS' | 'PROCEDURE' | 'NURSING' | 'ADVICE' | 'DISCHARGE_SUMMARY'
-  | 'RADIOLOGY_REPORT' | 'OTHER';
+  | 'RADIOLOGY_REPORT' | 'RESUSCITATION' | 'OTHER';
 
 export interface NoteRecord {
   id: string;

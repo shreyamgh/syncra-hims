@@ -65,6 +65,25 @@ public final class Roles {
     /** Record the laboratory director's sign-off of the reference intervals. */
     public static final String READINESS_SIGN_OFF = "hasRole('ADMINISTRATOR')";
 
+    /** Operation theatre: the board and bookings (doctors, OT nurses, administrators). */
+    public static final String OT_DESK = "hasAnyRole('DOCTOR','NURSE','ADMINISTRATOR')";
+    /** Surgery itself: wheels in/out, times, consumables (doctors and OT nurses). */
+    public static final String OT_FLOOR = "hasAnyRole('DOCTOR','NURSE')";
+    /** PAC, anaesthesia and intra-operative records, amendments: doctors only. */
+    public static final String OT_CLINICAL = "hasRole('DOCTOR')";
+
+    /** Emergency department: registration and the board (front desk included). */
+    public static final String EMERGENCY_DESK = "hasAnyRole('DOCTOR','NURSE','RECEPTIONIST','ADMINISTRATOR')";
+    /** Triage, transfers and disposition: clinical staff. */
+    public static final String EMERGENCY_CLINICAL = "hasAnyRole('DOCTOR','NURSE')";
+    /** The medico-legal case register: written and signed by the examining doctor. */
+    public static final String MLC_WRITE = "hasRole('DOCTOR')";
+    /** Reading the MLC register (police requests go through the hospital administration). */
+    public static final String MLC_VIEW = "hasAnyRole('DOCTOR','NURSE','ADMINISTRATOR','MRD_OFFICER')";
+
+    /** MIS dashboards: aggregates only. */
+    public static final String MIS = "hasAnyRole('ADMINISTRATOR','MRD_OFFICER')";
+
     private Roles() {
     }
 }

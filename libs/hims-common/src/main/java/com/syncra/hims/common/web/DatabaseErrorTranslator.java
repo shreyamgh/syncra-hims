@@ -40,7 +40,9 @@ public class DatabaseErrorTranslator {
         return switch (state) {
             case "SYN01" -> new ApiException(HttpStatus.CONFLICT, "RECORD_LOCKED", serverMessage);
             case "SYN02" -> new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "NUMBERING_EXHAUSTED", serverMessage);
-            case "SYN03" -> new ApiException(HttpStatus.CONFLICT, "BED_UNAVAILABLE", serverMessage);
+            // SYN03 from the OT schema is a theatre slot clash; elsewhere it is a bed or ward
+            case "SYN03" -> new ApiException(HttpStatus.CONFLICT,
+                    server != null && "ot".equals(server.getSchema()) ? "SLOT_UNAVAILABLE" : "BED_UNAVAILABLE", serverMessage);
             case "SYN04" -> new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "WORKFLOW_PRECONDITION", serverMessage);
             case "23505" -> new ApiException(HttpStatus.CONFLICT, "DUPLICATE",
                     constraintMessages.getOrDefault(constraint, "A record with the same unique value already exists"), props);

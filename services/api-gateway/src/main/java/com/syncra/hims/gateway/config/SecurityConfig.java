@@ -118,6 +118,11 @@ public class SecurityConfig {
                         .pathMatchers("/ws/ai/**").hasAnyRole("DOCTOR", "NURSE")
                         // Images are clinical records: clinicians and imaging staff only.
                         .pathMatchers("/pacs/**").hasAnyRole("DOCTOR", "NURSE", "RADIOGRAPHER", "RADIOLOGIST")
+                        // Desk-level checks at the edge; the Patient Service checks each action.
+                        .pathMatchers("/api/v1/ot/**").hasAnyRole("DOCTOR", "NURSE", "ADMINISTRATOR")
+                        .pathMatchers("/api/v1/emergency/**")
+                            .hasAnyRole("DOCTOR", "NURSE", "RECEPTIONIST", "ADMINISTRATOR", "MRD_OFFICER")
+                        .pathMatchers("/api/v1/mis/**").hasAnyRole("ADMINISTRATOR", "MRD_OFFICER")
                         .anyExchange().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2
                         .bearerTokenConverter(new WebSocketAwareBearerTokenConverter())

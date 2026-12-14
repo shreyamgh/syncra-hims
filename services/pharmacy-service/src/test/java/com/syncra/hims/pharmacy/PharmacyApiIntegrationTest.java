@@ -155,6 +155,98 @@ class PharmacyApiIntegrationTest extends PharmacyTestSupport {
     }
 
     @Test
+    void inpatientMedicinesGoOnTheIpdBillAndTheLedgerTracesEveryMove() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        receive("IP-" + suffix, List.of(line("PAN-40", "PAN-" + suffix, LATER, 60, "9.00")));
+        JsonNode requisition = body(postJson("/api/v1/pharmacy/requisitions", Map.of("requestingStore", "DISPENSARY", "issuingStore", "MAIN",
+                "lines", List.of(Map.of("drugId", drug("PAN-40"), "quantity", 30))), PHARMACIST).andExpect(status().isCreated()));
+        postJson("/api/v1/pharmacy/requisitions/" + requisition.path("id").asText() + "/issue", Map.of(), PHARMACIST).andExpect(status().isOk());
+
+        // An outpatient is not admitted: nothing can go on an IPD bill.
+        UUID outpatientRx = prescription(new String[] {"Tab Pan 40", "1 tab", "OD", "5"});
+        postJson("/api/v1/pharmacy/dispenses", Map.of("prescriptionId", outpatientRx, "chargeToAdmission", true,
+                "lines", List.of(Map.of("drugId", drug("PAN-40"), "quantity", 5))), PHARMACIST)
+                .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.code").value("NOT_ADMITTED"));
+
+        // The same prescription for an admitted patient: the counter sees the admission and charges it.
+        UUID rx = prescription(new String[] {"Tab Pan 40", "1 tab", "BD", "5"});
+        UUID patient = jdbc.sql("SELECT patient_id FROM clinical.prescription WHERE id = :id").param("id", rx).query(UUID.class).single();
+        String admission = admit(patient);
+        JsonNode pending = body(get("/api/v1/pharmacy/prescriptions", PHARMACIST).andExpect(status().isOk()));
+        JsonNode mine = null;
+        for (JsonNode p : pending) {
+            if (p.at("/prescription/id").asText().equals(rx.toString())) {
+                mine = p;
+            }
+        }
+        assertThat(mine).isNotNull();
+        assertThat(mine.at("/prescription/admissionNumber").asText()).isEqualTo(admission);
+        JsonNode dispense = body(postJson("/api/v1/pharmacy/dispenses", Map.of("prescriptionId", rx, "chargeToAdmission", true,
+                "lines", List.of(Map.of("drugId", drug("PAN-40"), "quantity", 10))), PHARMACIST).andExpect(status().isCreated()));
+        assertThat(dispense.path("admissionNumber").asText()).isEqualTo(admission);
+        assertThat(dispense.path("billId").isMissingNode() || dispense.path("billId").isNull()).as("no pharmacy invoice").isTrue();
+        assertThat(jdbc.sql("SELECT a.admission_number FROM pharmacy.dispense d JOIN ipd.admission a ON a.id = d.admission_id WHERE d.id = :id")
+                .param("id", UUID.fromString(dispense.path("id").asText())).query(String.class).single()).isEqualTo(admission);
+
+        // Every move of the batch, newest first, with what it was against.
+        UUID batch = jdbc.sql("SELECT id FROM pharmacy.batch WHERE batch_number = :b").param("b", "PAN-" + suffix).query(UUID.class).single();
+        JsonNode ledger = body(get("/api/v1/pharmacy/batches/" + batch + "/ledger", PHARMACIST).andExpect(status().isOk()));
+        assertThat(ledger.findValuesAsText("kind")).containsExactly("DISPENSE", "TRANSFER_IN", "TRANSFER_OUT", "RECEIPT");
+        assertThat(ledger.get(0).path("reference").asText()).isEqualTo(dispense.path("number").asText());
+        assertThat(ledger.get(3).path("reference").asText()).matches("GRN/\\d{2}-\\d{2}/\\d{6}");
+    }
+
+    @Test
+    void countsAreCorrectedWithAReasonAndExpiredStockGoesBackToItsSupplier() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        receive("ADJ-" + suffix, List.of(line("MET-500", "MET-" + suffix, LATER, 100, "3.00"),
+                line("ATV-10", "ATV-" + suffix, SOON, 20, "7.00")));
+        UUID metformin = jdbc.sql("SELECT id FROM pharmacy.batch WHERE batch_number = :b").param("b", "MET-" + suffix).query(UUID.class).single();
+        postJson("/api/v1/pharmacy/adjustments", Map.of("store", "MAIN", "batchId", metformin, "quantity", -3, "reason", " "), PHARMACIST)
+                .andExpect(status().isBadRequest());
+        postJson("/api/v1/pharmacy/adjustments", Map.of("store", "MAIN", "batchId", metformin, "quantity", -101, "reason", "Count"), PHARMACIST)
+                .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.code").value("MORE_THAN_ON_HAND"));
+        postJson("/api/v1/pharmacy/adjustments", Map.of("store", "MAIN", "batchId", metformin, "quantity", -3, "reason", "Physical count: 97"), PHARMACIST)
+                .andExpect(status().isNoContent());
+        postJson("/api/v1/pharmacy/adjustments", Map.of("store", "MAIN", "batchId", metformin, "quantity", 1, "reason", "Strip found in returns tray"), PHARMACIST)
+                .andExpect(status().isNoContent());
+        assertThat(onHand("MAIN", "MET-" + suffix)).isEqualByComparingTo("98");
+        postJson("/api/v1/pharmacy/adjustments", Map.of("store", "MAIN", "batchId", metformin, "quantity", 1, "reason", "x"), NURSE)
+                .andExpect(status().isForbidden());
+
+        // The atorvastatin expires on the shelf: the database refuses to count it back in, and it
+        // goes back to the distributor it came from.
+        UUID atorva = jdbc.sql("SELECT id FROM pharmacy.batch WHERE batch_number = :b").param("b", "ATV-" + suffix).query(UUID.class).single();
+        jdbc.sql("UPDATE pharmacy.batch SET expiry_date = CURRENT_DATE - 1 WHERE id = :id").param("id", atorva).update();
+        postJson("/api/v1/pharmacy/adjustments", Map.of("store", "MAIN", "batchId", atorva, "quantity", 2, "reason", "Recount"), PHARMACIST)
+                .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.code").value("WORKFLOW_PRECONDITION"))
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("expired")));
+        postJson("/api/v1/pharmacy/supplier-returns", Map.of("store", "MAIN", "batchId", atorva, "quantity", 21, "reason", "Expired"), PHARMACIST)
+                .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.code").value("MORE_THAN_ON_HAND"));
+        postJson("/api/v1/pharmacy/supplier-returns", Map.of("store", "MAIN", "batchId", atorva, "quantity", 20, "reason", "Expired: credit note"), PHARMACIST)
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.supplier").value("Medplus Distributors"));
+        assertThat(onHand("MAIN", "ATV-" + suffix)).isEqualByComparingTo("0");
+        JsonNode ledger = body(get("/api/v1/pharmacy/batches/" + atorva + "/ledger", as("test.admin", "ADMINISTRATOR")).andExpect(status().isOk()));
+        assertThat(ledger.get(0).path("kind").asText()).isEqualTo("SUPPLIER_RETURN");
+        assertThat(ledger.get(0).path("reference").asText()).isEqualTo(ledger.get(1).path("reference").asText());
+        assertThat(ledger.get(0).path("reason").asText()).isEqualTo("Expired: credit note");
+    }
+
+    /** Admits the patient (no bed), returning the admission number. */
+    private String admit(UUID patient) {
+        UUID encounter = jdbc.sql("""
+                INSERT INTO clinical.encounter (patient_id, encounter_type, department_id, status)
+                SELECT :p, 'IPD', id, 'IN_PROGRESS' FROM core.department WHERE code = 'GMED' RETURNING id
+                """).param("p", patient).query(UUID.class).single();
+        UUID doctor = jdbc.sql("SELECT id FROM core.staff WHERE staff_role = 'DOCTOR' AND is_active LIMIT 1").query(UUID.class).single();
+        return jdbc.sql("""
+                INSERT INTO ipd.admission (encounter_id, patient_id, department_id, admitting_doctor_id, admission_type, tariff_plan_id)
+                SELECT :e, :p, id, :d, 'ELECTIVE', (SELECT id FROM billing.tariff_plan WHERE is_default)
+                FROM core.department WHERE code = 'GMED' RETURNING admission_number
+                """).param("e", encounter).param("p", patient).param("d", doctor).query(String.class).single();
+    }
+
+    @Test
     void pharmacistsWorkTheStockAndAdministratorsMayLook() throws Exception {
         postJson("/api/v1/pharmacy/receipts", Map.of("supplier", "X", "invoiceNumber", "Y", "invoiceDate", LocalDate.now().toString(),
                 "lines", List.of(line("PCM-650", "B1", LATER, 1, "2.00"))), NURSE).andExpect(status().isForbidden());

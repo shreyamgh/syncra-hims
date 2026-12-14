@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { BoardEntry } from '../../api/frontoffice';
 import { ApiError } from '../../api/http';
 import {
-  type Indent, type IndentItem, type IndentPriority, type IndentStatus, ward,
+  type Indent, type IndentItem, type IndentPriority, type IndentStatus, type IssuedBatch, ward,
 } from '../../api/ward';
 import { type DraftLine, INDENT_LABEL, INDENT_TONE, indentProblems, issueProblems } from '../../emr/ward';
 import { Badge, when } from '../ui';
@@ -227,7 +227,62 @@ function IndentDetail({ indent: i, mode, canRaise, canCancel, canIssue, onEdit, 
         </div>
       )}
       {issuing && <p className="text-[11px] text-slate-500">Medicines leave {i.storeName} stock earliest expiry first. Enter 0 for an item you cannot supply.</p>}
+      {mode === 'pharmacy' && canIssue && i.status === 'ISSUED' && <WardReturns indent={i} onError={onError} />}
     </div>
+  );
+}
+
+/** Unused medicines the ward sends back: at most what this indent issued of each batch. */
+function WardReturns({ indent, onError }: { indent: Indent; onError(error: unknown): void }) {
+  const [batches, setBatches] = useState<IssuedBatch[] | null>(null);
+  const [quantities, setQuantities] = useState<Record<string, string>>({});
+  const [reason, setReason] = useState('');
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    ward.issuedBatches(indent.id).then(setBatches, onError);
+  }, [indent.id, onError]);
+  if (!batches || batches.length === 0) return null;
+  const lines = Object.entries(quantities).filter(([, q]) => Number(q) > 0).map(([batchId, q]) => ({ batchId, quantity: Number(q) }));
+  const over = batches.find((b) => Number(quantities[b.batchId] ?? 0) > b.issued - b.returned);
+  const receive = async () => {
+    setBusy(true);
+    try {
+      setBatches(await ward.returnToStock(indent.id, lines, reason.trim() || undefined));
+      setQuantities({});
+      setReason('');
+      setMessage({ ok: true, text: `Returned to ${indent.storeName}` });
+    } catch (error) {
+      if (error instanceof ApiError && [409, 422].includes(error.status)) setMessage({ ok: false, text: error.message });
+      else onError(error);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section aria-label="Returns from the ward" className="space-y-1 rounded border border-slate-200 bg-white p-2 text-[12px]">
+      <h3 className="section-title">Returns from the ward</h3>
+      <table className="w-full text-[12px]">
+        <thead><tr><th className="th">Medicine</th><th className="th">Batch</th><th className="th text-right">Issued</th><th className="th text-right">Returned</th><th className="th text-right">Return now</th></tr></thead>
+        <tbody>{batches.map((b) => (
+          <tr key={b.batchId} className="border-t border-slate-100">
+            <td className="td">{b.brandName}</td><td className="td font-mono">{b.batchNumber}</td>
+            <td className="td text-right tabular-nums">{b.issued}</td><td className="td text-right tabular-nums">{b.returned}</td>
+            <td className="td text-right">
+              <input aria-label={`Return ${b.brandName} batch ${b.batchNumber}`} inputMode="decimal" className="field ml-auto h-6 w-16 text-right"
+                disabled={busy || b.issued - b.returned <= 0} value={quantities[b.batchId] ?? ''}
+                onChange={(e) => setQuantities({ ...quantities, [b.batchId]: e.target.value })} />
+            </td>
+          </tr>
+        ))}</tbody>
+      </table>
+      <div className="flex gap-1">
+        <input aria-label="Reason for the return" className="field" maxLength={200} placeholder="Reason (e.g. patient discharged)" value={reason} onChange={(e) => setReason(e.target.value)} />
+        <button type="button" className="btn-secondary" disabled={busy || lines.length === 0 || Boolean(over)} onClick={() => void receive()}>Receive back</button>
+      </div>
+      {over && <p role="alert" className="text-red-600">{over.brandName} batch {over.batchNumber}: only {over.issued - over.returned} can come back on this indent</p>}
+      {message && <p role={message.ok ? 'status' : 'alert'} className={message.ok ? 'text-emerald-700' : 'text-red-600'}>{message.text}</p>}
+    </section>
   );
 }
 

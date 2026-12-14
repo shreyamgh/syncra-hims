@@ -46,8 +46,29 @@ export interface SignOffInput {
   attested: boolean;
 }
 
+export type AbdmCheckStatus = 'CONFIRMED' | 'TO_CONFIRM' | 'ACTION_NEEDED';
+
+export interface AbdmCheck {
+  item: 'PATHS' | 'ABHA_NUMBER_FORMAT' | 'CHECKSUM' | 'ERROR_FORMAT' | 'TOKEN_ISSUER';
+  title: string;
+  setting: string;
+  change: string;
+  status: AbdmCheckStatus;
+  note?: string;
+}
+
+export interface AbdmChecklist {
+  enabled: boolean;
+  consentManager: string;
+  production: boolean;
+  items: AbdmCheck[];
+  paths: { name: string; direction: 'INBOUND' | 'OUTBOUND'; path: string; overridden: boolean }[];
+}
+
 export const readiness = {
   get: () => api<Readiness>('/api/v1/emr/readiness'),
+  /** ABDM message details to confirm in the sandbox (ABDM Service; administrators). */
+  abdmChecklist: () => api<AbdmChecklist>('/api/v1/abdm/sandbox-checklist'),
   signOffLabRanges: (input: SignOffInput) =>
     api<Readiness>('/api/v1/emr/readiness/lab-ranges/sign-off', { method: 'POST', body: input }),
 };

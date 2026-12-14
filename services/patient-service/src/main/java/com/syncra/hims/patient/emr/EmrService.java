@@ -46,6 +46,7 @@ public class EmrService {
     private final com.syncra.hims.patient.emr.orders.OrderRepository orders;
     private final com.syncra.hims.patient.emr.critical.CriticalResultRepository critical;
     private final com.syncra.hims.patient.emr.cdss.CdssGuard cdss;
+    private final com.syncra.hims.patient.teleconsult.PrescriptionArchive archive;
 
     public EmrService(EmrRepository repository, ReferenceData reference, OpdService opd, CurrentUser currentUser,
                       AuditService audit, HospitalTime time,
@@ -53,8 +54,10 @@ public class EmrService {
                       com.syncra.hims.patient.emr.entries.EntriesService entries,
                       com.syncra.hims.patient.emr.orders.OrderRepository orders,
                       com.syncra.hims.patient.emr.cdss.CdssGuard cdss,
-                      com.syncra.hims.patient.emr.critical.CriticalResultRepository critical) {
+                      com.syncra.hims.patient.emr.critical.CriticalResultRepository critical,
+                      com.syncra.hims.patient.teleconsult.PrescriptionArchive archive) {
         this.critical = critical;
+        this.archive = archive;
         this.immunizations = immunizations;
         this.entries = entries;
         this.orders = orders;
@@ -152,6 +155,10 @@ public class EmrService {
             repository.issuePrescription(prescriptionId, time.now());
             cdss.record(encounterId, prescriptionId, safety, signer);
             prescribed = items.size();
+            if ("TELE".equals(encounter.encounterType())) {
+                // m-Consultation: the signed prescription is filed in the encounter as a PDF, in this transaction.
+                archive.archive(prescriptionId);
+            }
         }
 
         if (request.completeVisit() && encounter.visitId() != null) {

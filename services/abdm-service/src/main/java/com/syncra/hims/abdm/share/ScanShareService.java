@@ -117,7 +117,7 @@ public class ScanShareService {
         }
         acknowledgement.put("status", "FAILURE");
         acks.send(AbdmPaths.PATIENT_SHARE_ON_SHARE, requestId, Map.of("acknowledgement", acknowledgement,
-                "error", CallbackAck.error(CallbackAck.INVALID_REQUEST, reason)), null);
+                "error", acks.error(CallbackAck.INVALID_REQUEST, reason)), null);
     }
 
     // ------------------------------------------------------------------ desk

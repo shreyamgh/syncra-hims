@@ -209,7 +209,7 @@ public class UserLinkingService {
         if (transactionId != null) {
             body.put("transactionId", transactionId.toString());
         }
-        body.put("error", CallbackAck.error(code, message));
+        body.put("error", acks.error(code, message));
         acks.send(AbdmPaths.ON_DISCOVER, requestId, body, transactionId);
     }
 
@@ -321,7 +321,7 @@ public class UserLinkingService {
         if (transactionId != null) {
             body.put("transactionId", transactionId.toString());
         }
-        body.put("error", CallbackAck.error(code, message));
+        body.put("error", acks.error(code, message));
         acks.send(AbdmPaths.ON_LINK_INIT, requestId, body, transactionId);
     }
 
@@ -353,7 +353,7 @@ public class UserLinkingService {
             String reason = problem;
             int errorCode = code;
             tasks.afterCommit("on-confirm", () -> acks.send(AbdmPaths.ON_LINK_CONFIRM, requestId,
-                    Map.of("error", CallbackAck.error(errorCode, reason)), null));
+                    Map.of("error", acks.error(errorCode, reason)), null));
             return;
         }
 

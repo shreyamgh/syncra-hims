@@ -19,8 +19,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class AdminService {
 
+    /** Every role a sign-in can carry; the database accepts exactly these (iam.user_account, core.staff). */
     public static final Set<String> ROLES = Set.of("DOCTOR", "NURSE", "RECEPTIONIST", "BILLING_CLERK", "PHARMACIST",
-            "LAB_TECHNICIAN", "RADIOGRAPHER", "RADIOLOGIST", "MRD_OFFICER", "ADMINISTRATOR");
+            "LAB_TECHNICIAN", "RADIOGRAPHER", "RADIOLOGIST", "MRD_OFFICER", "ADMINISTRATOR", "HEALTH_WORKER");
 
     /** An account as administrators see it (never the hash). */
     public record AccountView(UUID id, String username, String displayName, UUID staffId, List<String> roles, String status,

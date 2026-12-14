@@ -55,6 +55,8 @@ export interface Patient extends PatientDetails {
   dobEstimated: boolean;
   abhaVerified: boolean;
   deceased: boolean;
+  /** Registered with minimal details for m-Consultation; saving the full record here confirms it. */
+  provisional?: boolean;
   registeredAt: string;
   /** The record's version: its ETag, sent back in If-Match to edit it. */
   version: number;

@@ -185,6 +185,54 @@ class HealthRecordBuilderTest {
     }
 
     @Test
+    void everyRecordTypeIsValidAndKeepsItsResourceIdsWhenBuiltAgain() {
+        Instant discharged = Instant.parse("2026-11-19T07:00:00Z");
+        List<EncounterRecord> records = List.of(opd(), withCaseNotes(ipd(discharged)), tele(opd()));
+        java.util.Set<HiType> built = java.util.EnumSet.noneOf(HiType.class);
+        for (EncounterRecord record : records) {
+            for (HiType type : builder.available(record)) {
+                Bundle first = builder.build(type, record).orElseThrow();
+                Bundle again = builder.build(type, record).orElseThrow();
+                assertValid(first);
+                assertThat(ids(again)).as(type + " resource ids").isEqualTo(ids(first));
+                built.add(type);
+            }
+        }
+        assertThat(built).as("covered by the fixtures").contains(HiType.WELLNESS_RECORD, HiType.HEALTH_DOCUMENT_RECORD,
+                HiType.OP_CONSULTATION, HiType.PRESCRIPTION, HiType.DISCHARGE_SUMMARY);
+    }
+
+    @Test
+    void aTeleconsultationIsAVirtualEncounterSharedAsAnOpConsultation() {
+        EncounterRecord tele = tele(opd());
+        assertThat(builder.available(tele)).contains(HiType.OP_CONSULTATION, HiType.PRESCRIPTION, HiType.WELLNESS_RECORD);
+        Bundle bundle = builder.build(HiType.OP_CONSULTATION, tele).orElseThrow();
+        assertValid(bundle);
+        org.hl7.fhir.r4.model.Encounter encounter = resources(bundle, org.hl7.fhir.r4.model.Encounter.class).get(0);
+        assertThat(encounter.getClass_().getCode()).isEqualTo("VR");
+        assertThat(encounter.getClass_().getDisplay()).isEqualTo("virtual");
+    }
+
+    /** The same record as a teleconsultation (encounter type TELE). */
+    static EncounterRecord tele(EncounterRecord record) {
+        try {
+            java.lang.reflect.RecordComponent[] components = EncounterRecord.class.getRecordComponents();
+            Object[] values = new Object[components.length];
+            Class<?>[] types = new Class<?>[components.length];
+            for (int i = 0; i < components.length; i++) {
+                values[i] = components[i].getAccessor().invoke(record);
+                types[i] = components[i].getType();
+            }
+            Encounter e = record.encounter();
+            values[0] = new Encounter(e.id(), e.patientId(), "TELE", e.status(), e.startedAt(), e.endedAt(),
+                    e.departmentCode(), e.departmentName(), e.attendingDoctorId());
+            return EncounterRecord.class.getDeclaredConstructor(types).newInstance(values);
+        } catch (ReflectiveOperationException ex) {
+            throw new IllegalStateException(ex);
+        }
+    }
+
+    @Test
     void sameRecordYieldsSameResources() {
         Bundle first = builder.build(HiType.OP_CONSULTATION, opd()).orElseThrow();
         Bundle second = builder.build(HiType.OP_CONSULTATION, opd()).orElseThrow();

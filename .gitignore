@@ -39,3 +39,9 @@ dist/
 
 # macOS / Google Drive folder icons ("Icon\r")
 Icon?
+
+# TLS keys and certificates (infra/tls/README.md); never committed
+infra/tls/*.pem
+infra/tls/*.key
+infra/tls/*.csr
+infra/tls/*.srl

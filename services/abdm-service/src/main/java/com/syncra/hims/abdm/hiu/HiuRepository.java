@@ -41,14 +41,16 @@ public class HiuRepository {
         }
     }
 
+    /** {@code validationErrors} null: received before records were validated. */
     public record StoredRecord(UUID id, UUID dataRequestId, UUID consentId, UUID patientId, String careContextReference,
                                String recordType, String title, Instant recordDate, String hipId, String hipName,
-                               Instant receivedAt, Instant eraseAt) {
+                               Instant receivedAt, Instant eraseAt, Integer validationErrors, Integer validationWarnings) {
     }
 
     public record NewRecord(UUID dataRequestId, UUID consentId, UUID patientId, String careContextReference,
                             int pageNumber, String recordType, String title, Instant recordDate, String bundleJson,
-                            String sha256, Instant eraseAt) {
+                            String sha256, Instant eraseAt, int validationErrors, int validationWarnings,
+                            String validationIssuesJson) {
     }
 
     private static final String REQUEST_COLUMNS = """
@@ -66,7 +68,7 @@ public class HiuRepository {
             """;
     private static final String RECORD_COLUMNS = """
             h.id, h.data_request_id, h.consent_id, h.patient_id, h.care_context_reference, h.record_type, h.title,
-            h.record_date, a.hip_id, a.hip_name, h.received_at, h.data_erase_at
+            h.record_date, a.hip_id, a.hip_name, h.received_at, h.data_erase_at, h.validation_errors, h.validation_warnings
             """;
 
     private final JdbcClient jdbc;
@@ -268,14 +270,16 @@ public class HiuRepository {
         return jdbc.sql("""
                 INSERT INTO abdm.hiu_health_record (data_request_id, consent_id, patient_id, care_context_reference,
                                                     page_number, record_type, title, record_date, bundle, bundle_sha256,
-                                                    data_erase_at)
-                VALUES (:d, :c, :p, :cc, :page, :type, :title, :date, CAST(:bundle AS jsonb), :sha, :erase)
+                                                    data_erase_at, validation_errors, validation_warnings, validation_issues)
+                VALUES (:d, :c, :p, :cc, :page, :type, :title, :date, CAST(:bundle AS jsonb), :sha, :erase, :errors,
+                        :warnings, CAST(:issues AS jsonb))
                 ON CONFLICT (data_request_id, bundle_sha256) DO NOTHING
                 """).param("d", r.dataRequestId()).param("c", r.consentId()).param("p", r.patientId())
                 .param("cc", truncate(r.careContextReference(), 100)).param("page", r.pageNumber())
                 .param("type", truncate(r.recordType(), 80)).param("title", truncate(r.title(), 200))
                 .param("date", ts(r.recordDate())).param("bundle", r.bundleJson()).param("sha", r.sha256())
-                .param("erase", ts(r.eraseAt())).update() == 1;
+                .param("erase", ts(r.eraseAt())).param("errors", r.validationErrors())
+                .param("warnings", r.validationWarnings()).param("issues", r.validationIssuesJson()).update() == 1;
     }
 
     public List<StoredRecord> recordsForPatient(UUID patientId, Instant now) {
@@ -352,7 +356,14 @@ public class HiuRepository {
                 rs.getObject("consent_id", UUID.class), rs.getObject("patient_id", UUID.class),
                 rs.getString("care_context_reference"), rs.getString("record_type"), rs.getString("title"),
                 instant(rs, "record_date"), rs.getString("hip_id"), rs.getString("hip_name"),
-                instant(rs, "received_at"), instant(rs, "data_erase_at"));
+                instant(rs, "received_at"), instant(rs, "data_erase_at"), (Integer) rs.getObject("validation_errors"),
+                (Integer) rs.getObject("validation_warnings"));
+    }
+
+    /** The validation issues stored with a record (JSON array), or null. */
+    public String validationIssues(UUID id) {
+        return jdbc.sql("SELECT validation_issues::text FROM abdm.hiu_health_record WHERE id = :id")
+                .param("id", id).query(String.class).optional().orElse(null);
     }
 
     private static List<String> strings(Array array) throws SQLException {

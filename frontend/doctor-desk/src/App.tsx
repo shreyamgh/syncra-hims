@@ -13,6 +13,7 @@ import { WardDesk } from './components/ward/WardDesk';
 import { BillingDesk } from './components/billing/BillingDesk';
 import { EmergencyDesk } from './components/emergency/EmergencyDesk';
 import { MisDesk } from './components/mis/MisDesk';
+import { TeleconsultDesk } from './components/teleconsult/TeleconsultDesk';
 import { OtDesk } from './components/ot/OtDesk';
 import { type DeskId, desksFor } from './emr/diagnostics';
 
@@ -76,6 +77,8 @@ export function App() {
       return <OtDesk session={session} onDeskChange={change} />;
     case 'mis':
       return <MisDesk session={session} onDeskChange={change} />;
+    case 'teleconsult':
+      return <TeleconsultDesk session={session} onDeskChange={change} />;
     default:
       return <LoginGate />;
   }

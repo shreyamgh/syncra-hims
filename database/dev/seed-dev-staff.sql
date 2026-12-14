@@ -42,3 +42,14 @@ INSERT INTO iam.user_account (username, password_hash, display_name, staff_id, r
 SELECT 'dev.pharmacist', '$2y$12$3nK08fuH2oFk2GV3b2Z3f.3OSryGgwIeF7Mb2pp7w5ylItTwVda1C', full_name, id, ARRAY['PHARMACIST'], false, 'seed-dev'
 FROM core.staff WHERE employee_code = 'DEV-050'
 ON CONFLICT (username) DO NOTHING;
+
+-- A health worker (ASHA) at an outreach centre, for m-Consultation intake (development), with the
+-- same development password as the accounts above.
+INSERT INTO core.staff (iam_subject, employee_code, full_name, staff_role)
+VALUES ('dev.asha', 'DEV-060', 'Savitri Yadav', 'HEALTH_WORKER')
+ON CONFLICT (employee_code) DO NOTHING;
+INSERT INTO iam.user_account (username, password_hash, display_name, staff_id, roles, must_change_password, created_by)
+SELECT 'dev.asha', (SELECT password_hash FROM iam.user_account WHERE username = 'dev.pharmacist'), s.full_name, s.id,
+       ARRAY['HEALTH_WORKER'], false, 'seed-dev'
+FROM core.staff s WHERE s.employee_code = 'DEV-060'
+ON CONFLICT (username) DO NOTHING;

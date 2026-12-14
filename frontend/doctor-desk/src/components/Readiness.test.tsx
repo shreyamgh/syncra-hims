@@ -49,6 +49,17 @@ beforeEach(() => {
       return json(state);
     }
     if (url === '/api/v1/iam/users' || url === '/api/v1/iam/staff') return json([]);
+    if (url === '/api/v1/abdm/sandbox-checklist') {
+      return json({ enabled: true, consentManager: 'sbx', production: false, items: [
+        { item: 'PATHS', title: 'Gateway and callback paths', setting: '1 outbound path(s) replaced',
+          change: 'SYNCRA_ABDM_SANDBOX_PATH_OVERRIDES=NAME=/path,… (inbound paths: AbdmPaths)', status: 'CONFIRMED' },
+        { item: 'CHECKSUM', title: 'Checksum of pushed records', setting: 'MD5, hex, of the plain record',
+          change: 'SYNCRA_ABDM_SANDBOX_CHECKSUM_ENCODING=MD5_HEX|MD5_BASE64|SHA256_HEX', status: 'TO_CONFIRM',
+          note: 'Records received are accepted with any of these' },
+        { item: 'TOKEN_ISSUER', title: "Issuer of ABDM's callback tokens", setting: 'Not pinned (any issuer)',
+          change: 'SYNCRA_ABDM_TOKEN_ISSUER', status: 'ACTION_NEEDED' }],
+        paths: [{ name: 'HIU_CONSENT_FETCH', direction: 'OUTBOUND', path: '/consent/v3/fetch-details', overridden: true }] });
+    }
     return json({ detail: `unexpected ${method} ${url}` }, 404);
   }));
 });
@@ -59,6 +70,22 @@ afterEach(() => {
 });
 
 describe('Go-live readiness', () => {
+  it('lists the ABDM details still to confirm in the sandbox, with the setting that changes each', async () => {
+    const user = userEvent.setup();
+    render(<AdminDesk session={ADMIN} />);
+    await user.click(screen.getByRole('tab', { name: 'Go-live readiness' }));
+    const abdm = await screen.findByRole('region', { name: 'ABDM sandbox verification' });
+    expect(abdm).toHaveTextContent('2 to confirm');
+    expect(abdm).toHaveTextContent('ABDM on · consent manager sbx');
+    const rows = within(abdm).getAllByRole('row');
+    expect(rows[1]).toHaveTextContent('Gateway and callback paths1 outbound path(s) replaced');
+    expect(rows[1]).toHaveTextContent('Confirmed in the sandbox');
+    expect(rows[2]).toHaveTextContent('To confirm in the sandbox');
+    expect(rows[2]).toHaveTextContent('SYNCRA_ABDM_SANDBOX_CHECKSUM_ENCODING');
+    expect(rows[3]).toHaveTextContent('Action needed');
+    expect(within(abdm).getByText('/consent/v3/fetch-details')).toBeInTheDocument();
+  });
+
   it('shows what is not signed off and records the laboratory director\'s sign-off of the ranges', async () => {
     const user = userEvent.setup();
     render(<AdminDesk session={ADMIN} />);

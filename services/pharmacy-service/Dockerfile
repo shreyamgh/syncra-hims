@@ -15,7 +15,7 @@ COPY services/pharmacy-service/pom.xml services/pharmacy-service/pom.xml
 RUN --mount=type=cache,target=/root/.m2 mvn -B -q -f services/pharmacy-service/pom.xml dependency:go-offline
 COPY services/pharmacy-service/src services/pharmacy-service/src
 RUN --mount=type=cache,target=/root/.m2 mvn -B -q -f services/pharmacy-service/pom.xml -DskipTests package \
- && java -Djarmode=layertools -jar services/pharmacy-service/target/app.jar extract --destination /layers
+ && java -Djarmode=tools -jar services/pharmacy-service/target/app.jar extract --layers --launcher --destination /layers
 
 FROM eclipse-temurin:21-jre-alpine AS runtime
 LABEL org.opencontainers.image.title="syncra-pharmacy-service" \

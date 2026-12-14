@@ -123,6 +123,9 @@ public class SecurityConfig {
                         .pathMatchers("/api/v1/emergency/**")
                             .hasAnyRole("DOCTOR", "NURSE", "RECEPTIONIST", "ADMINISTRATOR", "MRD_OFFICER")
                         .pathMatchers("/api/v1/mis/**").hasAnyRole("ADMINISTRATOR", "MRD_OFFICER")
+                        // m-Consultation: health workers and the tele-desk raise, doctors consult.
+                        .pathMatchers("/api/v1/teleconsult/**").hasAnyRole("HEALTH_WORKER", "RECEPTIONIST", "NURSE",
+                                "DOCTOR", "ADMINISTRATOR", "MRD_OFFICER")
                         .anyExchange().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2
                         .bearerTokenConverter(new WebSocketAwareBearerTokenConverter())

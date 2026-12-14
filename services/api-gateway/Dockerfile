@@ -13,7 +13,7 @@ RUN --mount=type=cache,target=/root/.m2 mvn -B -q dependency:go-offline
 
 COPY src ./src
 RUN --mount=type=cache,target=/root/.m2 mvn -B -q -DskipTests package \
- && java -Djarmode=layertools -jar target/app.jar extract --destination target/layers
+ && java -Djarmode=tools -jar target/app.jar extract --layers --launcher --destination target/layers
 
 FROM eclipse-temurin:21-jre-alpine AS runtime
 LABEL org.opencontainers.image.title="syncra-api-gateway" \

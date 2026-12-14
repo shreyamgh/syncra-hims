@@ -134,6 +134,10 @@ public class Patient extends AuditedEntity {
     @Column(name = "is_deceased", nullable = false)
     private boolean deceased;
 
+    /** Registered with minimal details for m-Consultation; cleared when the front office saves the full record. */
+    @Column(name = "is_provisional", nullable = false)
+    private boolean provisional;
+
     @Column(name = "deceased_at")
     private Instant deceasedAt;
 
@@ -161,6 +165,12 @@ public class Patient extends AuditedEntity {
         if (abhaChanged) {
             abhaVerifiedAt = null;
         }
+        // The registration desk has now reviewed and saved the complete record.
+        provisional = false;
+    }
+
+    public boolean isProvisional() {
+        return provisional;
     }
 
     public void markDeceased(Instant at) {

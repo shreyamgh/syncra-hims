@@ -93,9 +93,11 @@ public class AbdmClient {
     private final Clock clock;
     private final ReentrantLock sessionLock = new ReentrantLock();
     private volatile Session session;
+    private final com.syncra.hims.abdm.sandbox.SandboxSettings sandbox;
 
     public AbdmClient(AbdmProperties properties, RestClient.Builder builder, GatewayMessageLog messages,
-                      ObjectMapper json, Clock clock) {
+                      ObjectMapper json, Clock clock, com.syncra.hims.abdm.sandbox.SandboxSettings sandbox) {
+        this.sandbox = sandbox;
         this.properties = properties;
         this.messages = messages;
         this.json = json;
@@ -116,7 +118,7 @@ public class AbdmClient {
 
     /** POSTs to the HIE-CM gateway; ABDM accepts (202) and replies later through a callback. */
     public Response gatewayPost(String path, Object body, Call call) {
-        return exchange(properties.gateway().baseUrl(), path, HttpMethod.POST, body, call, true, path, true);
+        return exchange(properties.gateway().baseUrl(), sandbox.path(path), HttpMethod.POST, body, call, true, path, true);
     }
 
     /** Headers identifying this facility on HIP calls. */
@@ -132,11 +134,11 @@ public class AbdmClient {
     // ------------------------------------------------------------------ ABHA service
 
     public Response abhaPost(String path, Object body, Call call) {
-        return exchange(properties.abha().baseUrl(), path, HttpMethod.POST, body, call, true, "abha:" + path, false);
+        return exchange(properties.abha().baseUrl(), sandbox.path(path), HttpMethod.POST, body, call, true, "abha:" + path, false);
     }
 
     public Response abhaGet(String path, Call call) {
-        return exchange(properties.abha().baseUrl(), path, HttpMethod.GET, null, call, true, "abha:" + path, false);
+        return exchange(properties.abha().baseUrl(), sandbox.path(path), HttpMethod.GET, null, call, true, "abha:" + path, false);
     }
 
     // ------------------------------------------------------------------ HIU data push

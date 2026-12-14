@@ -1,6 +1,6 @@
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { ApiError } from '../api/http';
-import { type Readiness, type SignOffInput, readiness as api } from '../api/readiness';
+import { type AbdmCheckStatus, type AbdmChecklist, type Readiness, type SignOffInput, readiness as api } from '../api/readiness';
 import { Badge, when } from './ui';
 
 interface Props {
@@ -98,7 +98,59 @@ export function ReadinessPanel({ canSignOff, onError, onDone }: Props) {
           </details>
         )}
       </section>
+
+      {canSignOff && <AbdmChecklistSection onError={onError} />}
     </div>
+  );
+}
+
+const CHECK_STATUS: Record<AbdmCheckStatus, { tone: 'emerald' | 'amber' | 'red'; text: string }> = {
+  CONFIRMED: { tone: 'emerald', text: 'Confirmed in the sandbox' },
+  TO_CONFIRM: { tone: 'amber', text: 'To confirm in the sandbox' },
+  ACTION_NEEDED: { tone: 'red', text: 'Action needed' },
+};
+
+/** ABDM details that came from community guides: each is a setting, confirmed in the first sandbox run. */
+function AbdmChecklistSection({ onError }: { onError(error: unknown): void }) {
+  const [list, setList] = useState<AbdmChecklist | null>(null);
+  useEffect(() => {
+    api.abdmChecklist().then(setList, onError);
+  }, [onError]);
+  if (!list) return null;
+  const open = list.items.filter((i) => i.status !== 'CONFIRMED').length;
+  return (
+    <section aria-label="ABDM sandbox verification" className="rounded border border-slate-200 bg-white p-3">
+      <div className="flex items-baseline gap-2">
+        <h3 className="text-[13px] font-semibold">3. ABDM sandbox verification</h3>
+        <Badge tone={open === 0 ? 'emerald' : 'amber'}>{open === 0 ? 'All confirmed' : `${open} to confirm`}</Badge>
+        <span className="text-slate-500">{list.enabled ? 'ABDM on' : 'ABDM off'} · consent manager {list.consentManager}{list.production ? ' (production)' : ''}</span>
+      </div>
+      <p className="mt-1 text-slate-600">
+        Message details taken from community guides, to check in the first sandbox run. Each is a setting in <code>.env</code>;
+        list the ones checked in <code>SYNCRA_ABDM_SANDBOX_CONFIRMED</code>.
+      </p>
+      <table className="mt-2 w-full border-collapse">
+        <thead><tr><th className="th">Detail</th><th className="th">Current setting</th><th className="th">Change with</th><th className="th">Status</th></tr></thead>
+        <tbody className="divide-y divide-slate-100">
+          {list.items.map((item) => (
+            <tr key={item.item}>
+              <td className="td">{item.title}{item.note && <div className="text-[11px] text-slate-500">{item.note}</div>}</td>
+              <td className="td">{item.setting}</td>
+              <td className="td"><code className="text-[11px]">{item.change}</code></td>
+              <td className="td"><Badge tone={CHECK_STATUS[item.status].tone}>{CHECK_STATUS[item.status].text}</Badge></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <details className="mt-2">
+        <summary className="cursor-pointer text-[11px] text-slate-500">ABDM paths in use ({list.paths.length})</summary>
+        <ul className="mt-1 columns-2 text-[11px]">
+          {list.paths.map((p) => (
+            <li key={p.name}><code>{p.path}</code> <span className="text-slate-400">{p.direction.toLowerCase()}{p.overridden ? ', replaced' : ''}</span></li>
+          ))}
+        </ul>
+      </details>
+    </section>
   );
 }
 

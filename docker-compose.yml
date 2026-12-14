@@ -7,8 +7,11 @@
 #    rabbitmq     RabbitMQ 4.3   — domain events (billing, ABDM, audit fan-out)
 #    orthanc      Orthanc PACS   — DICOM store, DICOMweb, Stone Web Viewer
 #    api-gateway  Spring Cloud Gateway (Java 21) — single public HTTP/WS entry point
-#    patient-service / billing-service / abdm-service — Spring Boot 3.2 (Java 21)
-#    ai-service   FastAPI (Python 3.12) — Shrutlekhan dictation STT + CDSS
+#    patient-service / billing-service / iam-service / pharmacy-service / abdm-service
+#                 Spring Boot 3.5 (Java 21)
+#    ai-service   FastAPI (Python 3.12) — Shrutlekhan dictation STT, CDSS, m-Consultation red flags
+#    doctor-desk  nginx — the React desks, proxying their API on the same origin
+#    edge         nginx — HTTPS for the desks and the ABDM bridge (profile "tls")
 #
 #  Networks
 #    app   regular bridge: application services, has egress (ABDM, model pulls)
@@ -18,6 +21,8 @@
 #    ./scripts/init-env.sh              # once: creates .env with random secrets
 #    docker compose up -d --build       # dev (auto-loads docker-compose.override.yml)
 #    docker compose -f docker-compose.yml up -d --build   # prod-like, no dev ports
+#    docker compose -f docker-compose.yml --profile tls up -d --build   # hospital server, HTTPS edge
+#    make check-prod                    # checks a hospital server's configuration
 # =============================================================================
 name: syncra-hims
 
@@ -319,6 +324,12 @@ services:
       SYNCRA_PACS_URL: http://orthanc:8042
       ORTHANC_USERNAME: ${ORTHANC_USERNAME:-syncra_pacs}
       ORTHANC_PASSWORD: ${ORTHANC_PASSWORD}
+      # m-Consultation: prescription letterhead, optional meeting server, WebRTC ICE (TURN) servers
+      SYNCRA_HOSPITAL_NAME: ${SYNCRA_HOSPITAL_NAME:-}
+      SYNCRA_HOSPITAL_ADDRESS: ${SYNCRA_HOSPITAL_ADDRESS:-}
+      SYNCRA_HOSPITAL_PHONE: ${SYNCRA_HOSPITAL_PHONE:-}
+      SYNCRA_TELECONSULT_VIDEO_LINK_BASE: ${SYNCRA_TELECONSULT_VIDEO_LINK_BASE:-}
+      SYNCRA_TELECONSULT_ICE_SERVERS: ${SYNCRA_TELECONSULT_ICE_SERVERS:-[]}
     networks: [app, data]
     read_only: true
     tmpfs:
@@ -519,6 +530,11 @@ services:
       SYNCRA_ABDM_TOKEN_ISSUER: ${SYNCRA_ABDM_TOKEN_ISSUER:-}
       SYNCRA_ABDM_PUSH_SEND_SESSION_TOKEN: ${SYNCRA_ABDM_PUSH_SEND_SESSION_TOKEN:-false}
       SYNCRA_ABDM_PUBLIC_URL: ${SYNCRA_ABDM_PUBLIC_URL:-}
+      SYNCRA_ABDM_SANDBOX_ABHA_NUMBER_FORMAT: ${SYNCRA_ABDM_SANDBOX_ABHA_NUMBER_FORMAT:-HYPHENATED}
+      SYNCRA_ABDM_SANDBOX_CHECKSUM_ENCODING: ${SYNCRA_ABDM_SANDBOX_CHECKSUM_ENCODING:-MD5_HEX}
+      SYNCRA_ABDM_SANDBOX_ERROR_FORMAT: ${SYNCRA_ABDM_SANDBOX_ERROR_FORMAT:-NUMERIC}
+      SYNCRA_ABDM_SANDBOX_CONFIRMED: ${SYNCRA_ABDM_SANDBOX_CONFIRMED:-}
+      SYNCRA_ABDM_SANDBOX_PATH_OVERRIDES: ${SYNCRA_ABDM_SANDBOX_PATH_OVERRIDES:-}
       SYNCRA_FHIR_IDENTIFIER_SYSTEM: ${SYNCRA_FHIR_IDENTIFIER_SYSTEM:-https://hims.syncra.local/fhir/identifier}
       # SMS provider for the OTP of patient-initiated linking (empty = not offered)
       SYNCRA_SMS_URL: ${SYNCRA_SMS_URL:-}
@@ -624,6 +640,52 @@ services:
       resources:
         limits:
           memory: 128m
+
+  # ---------------------------------------------------------------------------
+  # HTTPS edge (profile "tls"): TLS for the desks and the ABDM bridge. Browsers give the
+  # microphone (dictation) and camera (m-Consultation video) only to HTTPS pages.
+  #   docker compose -f docker-compose.yml --profile tls up -d
+  # Certificates: infra/tls/README.md. With the edge in place, bind WEB_BIND and
+  # GATEWAY_BIND to 127.0.0.1 so nothing on the LAN reaches the HIMS without TLS.
+  # ---------------------------------------------------------------------------
+  edge:
+    <<: *service-defaults
+    image: nginxinc/nginx-unprivileged:1.30-alpine
+    hostname: edge
+    profiles: ["tls"]
+    depends_on:
+      doctor-desk:
+        condition: service_healthy
+      api-gateway:
+        condition: service_healthy
+    environment:
+      <<: *tz
+      SYNCRA_TLS_SERVER_NAME: ${SYNCRA_TLS_SERVER_NAME:-localhost}
+      # Only these variables are substituted into the template (nginx's own $variables are left alone)
+      NGINX_ENVSUBST_FILTER: "^SYNCRA_TLS_"
+    volumes:
+      - ./infra/edge/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ${SYNCRA_TLS_CERT_DIR:-./infra/tls}:/etc/syncra/tls:ro
+    ports:
+      - "${EDGE_BIND:-0.0.0.0}:${EDGE_HTTPS_PORT:-443}:8443"
+      - "${EDGE_BIND:-0.0.0.0}:${EDGE_HTTP_PORT:-80}:8080"
+    networks: [app]
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+      # The rendered template is written here at start (unprivileged nginx runs as uid 101).
+      - /etc/nginx/conf.d:size=1m,uid=101,gid=101
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          memory: 64m
 
 networks:
   app:

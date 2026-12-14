@@ -108,6 +108,15 @@ syncra:
       # <public-url>/hiu/v3/data/push/<token>. Empty = this hospital does not request records.
       public-url: ${SYNCRA_ABDM_PUBLIC_URL:}
       max-retention-days: ${SYNCRA_ABDM_HIU_MAX_RETENTION_DAYS:30}
+    # Details to confirm in the first ABDM sandbox run (see the Administration desk's go-live checklist).
+    sandbox:
+      # Outbound paths to replace, by AbdmPaths name: HIU_CONSENT_FETCH=/consent/v3/fetch,SESSIONS=/gateway/v3/sessions
+      path-overrides: ${SYNCRA_ABDM_SANDBOX_PATH_OVERRIDES:}
+      abha-number-format: ${SYNCRA_ABDM_SANDBOX_ABHA_NUMBER_FORMAT:HYPHENATED}
+      checksum-encoding: ${SYNCRA_ABDM_SANDBOX_CHECKSUM_ENCODING:MD5_HEX}
+      error-format: ${SYNCRA_ABDM_SANDBOX_ERROR_FORMAT:NUMERIC}
+      # Items confirmed in the sandbox, comma-separated: PATHS, ABHA_NUMBER_FORMAT, CHECKSUM, ERROR_FORMAT, TOKEN_ISSUER
+      confirmed: ${SYNCRA_ABDM_SANDBOX_CONFIRMED:}
     fhir:
       identifier-system: ${SYNCRA_FHIR_IDENTIFIER_SYSTEM:https://hims.syncra.local/fhir/identifier}
       hospital-name: ${SYNCRA_HOSPITAL_NAME:}

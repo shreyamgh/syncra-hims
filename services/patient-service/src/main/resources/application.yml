@@ -91,6 +91,13 @@ syncra:
     username: ${ORTHANC_USERNAME:}
     password: ${ORTHANC_PASSWORD:}
     poll-interval: PT30S
+  # m-Consultation: prescription letterhead, optional meeting server, WebRTC ICE servers (JSON array)
+  teleconsult:
+    hospital-name: ${SYNCRA_HOSPITAL_NAME:}
+    hospital-address: ${SYNCRA_HOSPITAL_ADDRESS:}
+    hospital-phone: ${SYNCRA_HOSPITAL_PHONE:}
+    video-link-base: ${SYNCRA_TELECONSULT_VIDEO_LINK_BASE:}
+    ice-servers: ${SYNCRA_TELECONSULT_ICE_SERVERS:[]}
 
 logging:
   pattern:
@@ -102,3 +109,6 @@ logging:
     # 409/422 by ApiExceptionHandler (which logs anything unexpected itself).
     org.hibernate.engine.jdbc.spi.SqlExceptionHelper: "OFF"
     org.hibernate.orm.jdbc.batch: "OFF"
+    # PDFBox reports its font fallback for the standard PDF fonts (prescription PDFs); not a problem.
+    org.apache.pdfbox.pdmodel.font: ERROR
+    org.apache.fontbox: ERROR

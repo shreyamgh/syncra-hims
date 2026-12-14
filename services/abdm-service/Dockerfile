@@ -15,7 +15,7 @@ COPY services/abdm-service/pom.xml services/abdm-service/pom.xml
 RUN --mount=type=cache,target=/root/.m2 mvn -B -q -f services/abdm-service/pom.xml dependency:go-offline
 COPY services/abdm-service/src services/abdm-service/src
 RUN --mount=type=cache,target=/root/.m2 mvn -B -q -f services/abdm-service/pom.xml -DskipTests package \
- && java -Djarmode=layertools -jar services/abdm-service/target/app.jar extract --destination /layers
+ && java -Djarmode=tools -jar services/abdm-service/target/app.jar extract --layers --launcher --destination /layers
 
 FROM eclipse-temurin:21-jre-alpine AS runtime
 LABEL org.opencontainers.image.title="syncra-abdm-service" \

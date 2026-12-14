@@ -54,7 +54,7 @@ class HiuMilestoneThreeTest extends AbdmTestSupport {
         LocalDate today = LocalDate.now(IST);
 
         // 1. The doctor asks; the request goes to ABDM as this HIU, with the doctor's registration.
-        JsonNode created = body(postJson("/api/v1/abdm/hiu/consent-requests", Map.of("uhid", uhid, "purpose", "CAREMGT",
+        JsonNode created = body(postJson("/api/v1/abdm/hiu/consents", Map.of("uhid", uhid, "purpose", "CAREMGT",
                 "hiTypes", List.of("OPConsultation", "DiagnosticReport"), "from", today.minusYears(2).toString(),
                 "to", today.toString(), "keepUntil", today.plusDays(7).toString()), TREATING)
                 .andExpect(status().isAccepted()));
@@ -107,10 +107,13 @@ class HiuMilestoneThreeTest extends AbdmTestSupport {
                 "hiRequest", Map.of("transactionId", transaction.toString(), "sessionStatus", "REQUESTED"),
                 "response", Map.of("requestId", hiRequest.header("REQUEST-ID")))).andExpect(status().isAccepted());
 
-        // 4. The other hospital pushes: one good document and one whose checksum does not match.
-        String document = new FhirJson().encode(consultation());
+        // 4. The other hospital pushes: a good document, one whose checksum does not match, and one that is
+        //    readable but not valid FHIR R4 (accepted, flagged for the doctor); checksums in hex or Base64.
+        String document = new FhirJson().encode(consultation(false));
+        String nonConforming = new FhirJson().encode(consultation(true));
         Fidelius.KeyMaterial hip = Fidelius.generateKeyMaterial();
         String encrypted = Fidelius.encrypt(document, hip.nonce(), hiuNonce, hip.privateKey(), hiuKey);
+        String encryptedNonConforming = Fidelius.encrypt(nonConforming, hip.nonce(), hiuNonce, hip.privateKey(), hiuKey);
         Map<String, Object> page = new LinkedHashMap<>();
         page.put("pageNumber", 1);
         page.put("pageCount", 1);
@@ -119,7 +122,11 @@ class HiuMilestoneThreeTest extends AbdmTestSupport {
                 Map.of("content", encrypted, "media", "application/fhir+json", "checksum", md5(document),
                         "careContextReference", "CC-OPD-1"),
                 Map.of("content", encrypted, "media", "application/fhir+json", "checksum", "0".repeat(32),
-                        "careContextReference", "CC-OPD-2")));
+                        "careContextReference", "CC-OPD-2"),
+                Map.of("content", encryptedNonConforming, "media", "application/fhir+json",
+                        "checksum", java.util.Base64.getEncoder().encodeToString(MessageDigest.getInstance("MD5")
+                                .digest(nonConforming.getBytes(StandardCharsets.UTF_8))),
+                        "careContextReference", "CC-OPD-3")));
         page.put("keyMaterial", Map.of("cryptoAlg", "ECDH", "curve", "Curve25519", "dhPublicKey", Map.of(
                 "expiry", Instant.now().plusSeconds(3600).toString(), "parameters", "Curve25519/32byte random key",
                 "keyValue", hip.x509PublicKey()), "nonce", hip.nonce()));
@@ -145,7 +152,7 @@ class HiuMilestoneThreeTest extends AbdmTestSupport {
         Map<String, String> statuses = new LinkedHashMap<>();
         notified.body().at("/notification/statusNotification/statusResponses")
                 .forEach(s -> statuses.put(s.path("careContextReference").asText(), s.path("hiStatus").asText()));
-        assertThat(statuses).containsEntry("CC-OPD-1", "OK").containsEntry("CC-OPD-2", "ERRORED");
+        assertThat(statuses).containsEntry("CC-OPD-1", "OK").containsEntry("CC-OPD-2", "ERRORED").containsEntry("CC-OPD-3", "OK");
 
         // 5. The doctor sees the request, the hospital that answered, and the record.
         JsonNode consents = body(perform(get("/api/v1/abdm/hiu/patients/" + uhid + "/consent-requests"), TREATING)
@@ -153,10 +160,18 @@ class HiuMilestoneThreeTest extends AbdmTestSupport {
         assertThat(consents.at("/0/status").asText()).isEqualTo("GRANTED");
         assertThat(consents.at("/0/artefacts/0/hipName").asText()).isEqualTo("City Care Hospital");
         assertThat(consents.at("/0/artefacts/0/transfers/0/status").asText()).isEqualTo("PARTIAL");
-        assertThat(consents.at("/0/artefacts/0/transfers/0/records").asInt()).isEqualTo(1);
+        assertThat(consents.at("/0/artefacts/0/transfers/0/records").asInt()).isEqualTo(2);
         JsonNode records = body(perform(get("/api/v1/abdm/hiu/patients/" + uhid + "/records"), TREATING)
                 .andExpect(status().isOk()));
-        assertThat(records).hasSize(1);
+        assertThat(records).hasSize(2);
+        assertThat(records.at("/0/validationErrors").asInt()).as("the conforming record").isZero();
+        assertThat(records.at("/1/validationErrors").asInt()).as("the non-conforming record").isPositive();
+        JsonNode flagged = body(perform(get("/api/v1/abdm/hiu/records/" + records.at("/1/id").asText()), TREATING)
+                .andExpect(status().isOk()));
+        assertThat(flagged.get("validationIssues").findValuesAsText("message")).anyMatch(m -> m.contains("status"));
+        assertThat(flagged.at("/validationIssues/0/severity").asText()).isEqualTo("ERROR");
+        assertThat(jdbc.sql("SELECT count(*) FROM audit.event_log WHERE entity_type = 'hiu_health_record_list'")
+                .query(Integer.class).single()).as("the list read is audited").isPositive();
         assertThat(records.at("/0/title").asText()).isEqualTo("OP Consultation");
         assertThat(records.at("/0/recordType").asText()).isEqualTo("OPConsultRecord");
         String recordId = records.at("/0/id").asText();
@@ -265,7 +280,8 @@ class HiuMilestoneThreeTest extends AbdmTestSupport {
     }
 
     /** What the other hospital sends: an OP consultation with a medicine and a lab value. */
-    private static Bundle consultation() {
+    /** An OP consultation from another hospital; {@code nonConforming}: an observation without its required status. */
+    private static Bundle consultation(boolean nonConforming) {
         Bundle bundle = new Bundle();
         bundle.setType(Bundle.BundleType.DOCUMENT);
         bundle.setIdentifier(new Identifier().setSystem("https://citycare.test/bundle").setValue(UUID.randomUUID().toString()));
@@ -277,7 +293,13 @@ class HiuMilestoneThreeTest extends AbdmTestSupport {
         composition.setType(new CodeableConcept().addCoding(new Coding("http://snomed.info/sct", "371530004",
                 "Clinical consultation report")));
         composition.setTitle("OP Consultation");
-        composition.setDate(Date.from(Instant.parse("2026-10-02T05:00:00Z")));
+        composition.setDate(Date.from(Instant.parse(nonConforming ? "2026-09-01T05:00:00Z" : "2026-10-02T05:00:00Z")));
+        org.hl7.fhir.r4.model.Patient patient = new org.hl7.fhir.r4.model.Patient();
+        patient.setId(UUID.randomUUID().toString());
+        patient.addName().setText("Sunita Sharma");
+        patient.setGender(org.hl7.fhir.r4.model.Enumerations.AdministrativeGender.FEMALE);
+        Reference subject = new Reference("urn:uuid:" + patient.getIdPart());
+        composition.setSubject(subject);
         org.hl7.fhir.r4.model.Practitioner doctor = new org.hl7.fhir.r4.model.Practitioner();
         doctor.setId(UUID.randomUUID().toString());
         doctor.addName().setText("Dr Kavita Rao");
@@ -287,10 +309,12 @@ class HiuMilestoneThreeTest extends AbdmTestSupport {
         medicine.setStatus(MedicationRequest.MedicationRequestStatus.ACTIVE);
         medicine.setIntent(MedicationRequest.MedicationRequestIntent.ORDER);
         medicine.setMedication(new CodeableConcept().setText("Tab Metformin 500 mg"));
+        medicine.setSubject(subject);
         medicine.addDosageInstruction().setText("1 tab twice a day after food");
         Observation hba1c = new Observation();
         hba1c.setId(UUID.randomUUID().toString());
-        hba1c.setStatus(Observation.ObservationStatus.FINAL);
+        hba1c.setStatus(nonConforming ? null : Observation.ObservationStatus.FINAL);
+        hba1c.setSubject(subject);
         hba1c.setCode(new CodeableConcept().setText("HbA1c").addCoding(new Coding("http://loinc.org", "4548-4",
                 "Hemoglobin A1c/Hemoglobin.total in Blood")));
         hba1c.setValue(new Quantity().setValue(8.1).setUnit("%"));
@@ -300,6 +324,7 @@ class HiuMilestoneThreeTest extends AbdmTestSupport {
         composition.addSection().setTitle("Medications").addEntry(new Reference("urn:uuid:" + medicine.getIdPart()));
         composition.addSection().setTitle("Investigations").addEntry(new Reference("urn:uuid:" + hba1c.getIdPart()));
         bundle.addEntry().setFullUrl("urn:uuid:" + composition.getIdPart()).setResource(composition);
+        bundle.addEntry().setFullUrl("urn:uuid:" + patient.getIdPart()).setResource(patient);
         bundle.addEntry().setFullUrl("urn:uuid:" + doctor.getIdPart()).setResource(doctor);
         bundle.addEntry().setFullUrl("urn:uuid:" + medicine.getIdPart()).setResource(medicine);
         bundle.addEntry().setFullUrl("urn:uuid:" + hba1c.getIdPart()).setResource(hba1c);

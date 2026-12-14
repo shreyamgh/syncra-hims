@@ -29,13 +29,18 @@ beforeEach(() => {
     if (url === `/api/v1/abdm/hiu/patients/${UHID}/consent-requests`) return json([GRANTED]);
     if (url === `/api/v1/abdm/hiu/patients/${UHID}/records`) {
       return json([{ id: 'r1', hipName: 'City Care Hospital', recordType: 'OPConsultRecord', title: 'OP Consultation',
-        recordDate: '2026-10-02T05:00:00Z', receivedAt: '2026-11-21T05:03:00Z', eraseAt: '2026-11-26T00:00:00Z' }]);
+        recordDate: '2026-10-02T05:00:00Z', receivedAt: '2026-11-21T05:03:00Z', eraseAt: '2026-11-26T00:00:00Z',
+        validationErrors: 1, validationWarnings: 2 },
+      { id: 'r0', hipName: 'City Care Hospital', recordType: 'PrescriptionRecord', title: 'Prescription',
+        recordDate: '2026-09-02T05:00:00Z', receivedAt: '2026-11-21T05:03:00Z', eraseAt: '2026-11-26T00:00:00Z',
+        validationErrors: 0, validationWarnings: 0 }]);
     }
     if (url === '/api/v1/abdm/hiu/records/r1') {
-      return json({ record: { id: 'r1', hipName: 'City Care Hospital', title: 'OP Consultation', receivedAt: '2026-11-21T05:03:00Z', eraseAt: '2026-11-26T00:00:00Z' },
+      return json({ record: { id: 'r1', hipName: 'City Care Hospital', title: 'OP Consultation', receivedAt: '2026-11-21T05:03:00Z', eraseAt: '2026-11-26T00:00:00Z', validationErrors: 1, validationWarnings: 2 },
         summary: { title: 'OP Consultation', date: '2 Oct 2026, 10:30', author: 'Dr Kavita Rao', sections: [
           { title: 'Medications', lines: ['Tab Metformin 500 mg · 1 tab twice a day after food'] },
-          { title: 'Investigations', lines: ['HbA1c: 8.1 % (H) · ref 4–5.6'] }] } });
+          { title: 'Investigations', lines: ['HbA1c: 8.1 % (H) · ref 4–5.6'] }] },
+        validationIssues: [{ severity: 'ERROR', location: 'Bundle.entry[3].resource.ofType(Observation)', message: 'Observation.status: minimum required = 1, but only found 0' }] });
     }
     if (url === '/api/v1/abdm/hiu/consent-requests') return json({ ...GRANTED, id: 'c2', status: 'REQUESTED', artefacts: [] }, 202);
     if (url === `/api/v1/abdm/hiu/consents/a1/data-requests?uhid=${UHID}`) return json({ id: 't2', status: 'REQUESTED', records: 0 }, 202);
@@ -92,6 +97,12 @@ describe('Records from other hospitals', () => {
     expect(record).toHaveTextContent('City Care Hospital · 2 Oct 2026, 10:30 · Dr Kavita Rao');
     expect(within(record).getByText('Tab Metformin 500 mg · 1 tab twice a day after food')).toBeInTheDocument();
     expect(within(record).getByText('HbA1c: 8.1 % (H) · ref 4–5.6')).toBeInTheDocument();
+
+    // Each record says whether it passed FHIR R4 validation when it arrived; a failing one lists why.
+    expect(within(received).getByText('1 FHIR issue')).toBeInTheDocument();
+    expect(within(received).getByText('FHIR R4 valid')).toBeInTheDocument();
+    expect(within(record).getByText(/Does not fully conform to FHIR R4 \(1 error\(s\), 2 warning\(s\)\)/)).toBeInTheDocument();
+    expect(within(record).getByRole('list', { name: 'Validation issues' })).toHaveTextContent('Observation.status: minimum required = 1');
   });
 
   it('is for the treating doctor only', () => {

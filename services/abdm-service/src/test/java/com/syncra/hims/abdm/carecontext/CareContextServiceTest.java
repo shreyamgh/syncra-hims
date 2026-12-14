@@ -14,7 +14,7 @@ class CareContextServiceTest {
     void linkingIsRefusedBeforeAnythingIsCreatedWhileAbdmIsOff() {
         // Every collaborator is null: the call must fail before touching any of them.
         CareContextService service = new CareContextService(TestProperties.abdm(false, true), null, null, null, null,
-                null, null, null, null, null, null);
+                null, null, null, null, null, null, null);
         assertThatThrownBy(() -> service.link(UUID.randomUUID()))
                 .isInstanceOfSatisfying(AbdmCallException.class, e -> {
                     org.assertj.core.api.Assertions.assertThat(e.status()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);

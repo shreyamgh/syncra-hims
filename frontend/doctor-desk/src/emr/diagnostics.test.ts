@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { ROLES } from '../api/admin';
 import type { AnalyteTemplate } from '../api/types';
 import {
-  type ResultRow, criticalValues, desksFor, effectiveFlag, rangeFlag, resultProblems, resultValues,
+  DESKS, type ResultRow, criticalValues, desksFor, effectiveFlag, rangeFlag, resultProblems, resultValues,
 } from './diagnostics';
 
 const POTASSIUM: AnalyteTemplate = {
@@ -15,14 +16,22 @@ const row = (analyte: AnalyteTemplate, value: string, flag: ResultRow['flag'] = 
 describe('desks', () => {
   it('opens the desks that match the roles', () => {
     expect(desksFor(['DOCTOR'])).toEqual(['doctor', 'ward', 'emergency', 'ot']);
-    expect(desksFor(['NURSE'])).toEqual(['doctor', 'ward', 'lab', 'emergency', 'ot']);
+    expect(desksFor(['NURSE'])).toEqual(['doctor', 'ward', 'lab', 'emergency', 'ot', 'teleconsult']);
     expect(desksFor(['LAB_TECHNICIAN'])).toEqual(['lab']);
     expect(desksFor(['RADIOGRAPHER'])).toEqual(['imaging']);
     expect(desksFor(['BILLING_CLERK'])).toEqual(['front', 'billing']);
-    expect(desksFor(['RECEPTIONIST'])).toEqual(['front', 'billing', 'emergency']);
+    expect(desksFor(['RECEPTIONIST'])).toEqual(['front', 'billing', 'emergency', 'teleconsult']);
     expect(desksFor(['PHARMACIST'])).toEqual(['pharmacy']);
-    expect(desksFor(['MRD_OFFICER'])).toEqual(['mis']);
-    expect(desksFor(['ADMINISTRATOR'])).toEqual(['ward', 'front', 'billing', 'pharmacy', 'admin', 'emergency', 'ot', 'mis']);
+    expect(desksFor(['MRD_OFFICER'])).toEqual(['mis', 'teleconsult']);
+    expect(desksFor(['ADMINISTRATOR'])).toEqual(['ward', 'front', 'billing', 'pharmacy', 'admin', 'emergency', 'ot', 'mis',
+      'teleconsult']);
+    expect(desksFor(['HEALTH_WORKER'])).toEqual(['teleconsult']);
+  });
+
+  it('gives every role a sign-in can carry at least one desk, and only roles that exist', () => {
+    // Sign-in (IAM) and the desks cover the same roles: no account is created that opens nothing.
+    for (const role of ROLES) expect(desksFor([role]), role).not.toEqual([]);
+    for (const desk of DESKS) for (const role of desk.roles) expect(ROLES as readonly string[], desk.id).toContain(role);
   });
 });
 

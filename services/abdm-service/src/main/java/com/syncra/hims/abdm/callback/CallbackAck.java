@@ -29,14 +29,22 @@ public class CallbackAck {
 
     private final AbdmClient abdm;
     private final GatewayMessageLog messages;
+    private final com.syncra.hims.abdm.sandbox.SandboxSettings sandbox;
 
-    public CallbackAck(AbdmClient abdm, GatewayMessageLog messages) {
+    public CallbackAck(AbdmClient abdm, GatewayMessageLog messages, com.syncra.hims.abdm.sandbox.SandboxSettings sandbox) {
         this.abdm = abdm;
         this.messages = messages;
+        this.sandbox = sandbox;
     }
 
-    public static Map<String, Object> error(int code, String message) {
-        return Map.of("code", code, "message", message);
+    /** The {@code error} object of a reply, in the format confirmed for ABDM ({@code syncra.abdm.sandbox.error-format}). */
+    public Map<String, Object> error(int code, String message) {
+        return sandbox.error(code, message);
+    }
+
+    /** The {@code checksum} of a record pushed to an HIU ({@code syncra.abdm.sandbox.checksum-encoding}). */
+    public String checksum(String plainRecord) {
+        return sandbox.checksum(plainRecord);
     }
 
     /** @return true when ABDM accepted the reply */

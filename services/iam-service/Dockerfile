@@ -15,7 +15,7 @@ COPY services/iam-service/pom.xml services/iam-service/pom.xml
 RUN --mount=type=cache,target=/root/.m2 mvn -B -q -f services/iam-service/pom.xml dependency:go-offline
 COPY services/iam-service/src services/iam-service/src
 RUN --mount=type=cache,target=/root/.m2 mvn -B -q -f services/iam-service/pom.xml -DskipTests package \
- && java -Djarmode=layertools -jar services/iam-service/target/app.jar extract --destination /layers
+ && java -Djarmode=tools -jar services/iam-service/target/app.jar extract --layers --launcher --destination /layers
 
 FROM eclipse-temurin:21-jre-alpine AS runtime
 LABEL org.opencontainers.image.title="syncra-iam-service" \

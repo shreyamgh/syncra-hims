@@ -199,6 +199,7 @@ export function ExternalRecordsPanel({ uhid, isDoctor, onError, onDone }: Props)
               <li key={r.id} className="flex items-center gap-2 px-2 py-1 text-[12px]">
                 <button type="button" className="text-left text-indigo-700 hover:underline" onClick={() => void openRecord(r.id)}>{r.title ?? 'Health record'}</button>
                 <span className="text-slate-500">{r.hipName} · {r.recordDate ? when(r.recordDate) : 'undated'}</span>
+                <ValidationBadge record={r} />
                 <button type="button" className="btn-ghost ml-auto h-6" onClick={() => void download(r)}>FHIR</button>
               </li>
             ))}
@@ -221,9 +222,29 @@ export function ExternalRecordsPanel({ uhid, isDoctor, onError, onDone }: Props)
               <ul className="ml-1">{s.lines.map((l, i) => <li key={i} className="whitespace-pre-wrap">{l}</li>)}</ul>
             </div>
           ))}
+          {(open.validationIssues?.length ?? 0) > 0 && (
+            <details className="mt-2 rounded bg-amber-50 p-1">
+              <summary className="cursor-pointer text-[11px] text-amber-900">
+                Does not fully conform to FHIR R4 ({open.record.validationErrors ?? 0} error(s), {open.record.validationWarnings ?? 0} warning(s)): read with care
+              </summary>
+              <ul aria-label="Validation issues" className="mt-1 space-y-0.5 text-[11px]">
+                {open.validationIssues!.map((issue, i) => (
+                  <li key={i}><b>{issue.severity.toLowerCase()}</b> {issue.location ? <code className="text-slate-500">{issue.location}</code> : null} {issue.message}</li>
+                ))}
+              </ul>
+            </details>
+          )}
           <p className="mt-2 text-[10px] text-slate-400">Shared by {open.record.hipName ?? 'another hospital'} under the patient's consent; erased here {when(open.record.eraseAt)}.</p>
         </section>
       )}
     </section>
   );
+}
+
+/** Whether a received record passed FHIR R4 validation (HAPI) when it arrived. */
+function ValidationBadge({ record }: { record: ExternalRecord }) {
+  if (record.validationErrors == null) return null;
+  return record.validationErrors === 0
+    ? <Badge tone="emerald" title="Passed FHIR R4 validation on receipt">FHIR R4 valid</Badge>
+    : <Badge tone="amber" title="Accepted, but did not pass FHIR R4 validation">{record.validationErrors} FHIR issue{record.validationErrors > 1 ? 's' : ''}</Badge>;
 }

@@ -112,10 +112,16 @@ public class HiuService {
     private final ObjectMapper json;
     private final FhirJson fhir;
     private final JdbcClient jdbc;
+    private final com.syncra.hims.abdm.sandbox.SandboxSettings sandbox;
+    private final com.syncra.hims.abdm.fhir.FhirValidation validation;
 
     public HiuService(HiuRepository repository, HiuKeyStore keys, PatientDirectory patients, AbdmClient abdm,
                       AbdmTasks tasks, GatewayMessageLog messages, AuditService audit, AbdmProperties properties,
-                      HospitalTime time, ObjectMapper json, FhirJson fhir, JdbcClient jdbc) {
+                      HospitalTime time, ObjectMapper json, FhirJson fhir, JdbcClient jdbc,
+                      com.syncra.hims.abdm.sandbox.SandboxSettings sandbox,
+                      com.syncra.hims.abdm.fhir.FhirValidation validation) {
+        this.sandbox = sandbox;
+        this.validation = validation;
         this.repository = repository;
         this.keys = keys;
         this.patients = patients;
@@ -270,7 +276,7 @@ public class HiuService {
             reply.put("acknowledgement", acknowledged.stream()
                     .map(id -> Map.of("status", "OK", "consentId", id.toString())).toList());
         } else {
-            reply.put("error", Map.of("code", 1400, "message", problem));
+            reply.put("error", sandbox.error(1400, problem));
         }
         tasks.afterCommit("hiu-consent-on-notify", () -> acknowledge(AbdmPaths.HIU_CONSENT_ON_NOTIFY,
                 inboundRequestId, reply));
@@ -475,7 +481,7 @@ public class HiuService {
             Bundle bundle = null;
             if (problem == null) {
                 String checksum = Json.text(entry, "checksum");
-                if (checksum != null && !checksum.equalsIgnoreCase(md5(document)) && !checksum.equalsIgnoreCase(sha256(document))) {
+                if (checksum != null && !com.syncra.hims.abdm.sandbox.SandboxSettings.checksumMatches(checksum, document)) {
                     problem = "Checksum does not match the record";
                 } else {
                     try {
@@ -500,9 +506,18 @@ public class HiuService {
                     : composition.getType().getText();
             Instant date = composition != null && composition.hasDate() ? composition.getDate().toInstant()
                     : bundle.hasTimestamp() ? bundle.getTimestamp().toInstant() : null;
+            // Validated against the FHIR R4 specification (HAPI) and kept with the result; the doctor sees
+            // when a hospital's record does not conform. The issues are stored with the record, never logged.
+            com.syncra.hims.abdm.fhir.FhirValidation.Result checked = validation.validate(bundle);
+            String issues;
+            try {
+                issues = json.writeValueAsString(checked.issues());
+            } catch (JsonProcessingException e) {
+                throw new IllegalStateException(e);
+            }
             if (repository.insertRecord(new HiuRepository.NewRecord(request.id(), request.consentId(),
                     artefact.patientId(), reference, page, type, title, date, document, sha256(document),
-                    artefact.eraseAt()))) {
+                    artefact.eraseAt(), checked.errors(), checked.warnings(), issues))) {
                 stored++;
             }
         }
@@ -560,8 +575,8 @@ public class HiuService {
     private Map<String, String> failures(UUID dataRequestId) {
         try {
             Map<String, String> map = new LinkedHashMap<>();
-            json.readTree(repository.failures(dataRequestId)).fields()
-                    .forEachRemaining(e -> map.put(e.getKey(), e.getValue().asText()));
+            json.readTree(repository.failures(dataRequestId)).properties()
+                    .forEach(e -> map.put(e.getKey(), e.getValue().asText()));
             return map;
         } catch (JsonProcessingException e) {
             return Map.of();
@@ -584,11 +599,13 @@ public class HiuService {
                               List<ArtefactView> artefacts) {
     }
 
+    /** {@code validationErrors}: FHIR R4 validation errors found on receipt (null: received before validation). */
     public record RecordView(UUID id, String hipId, String hipName, String recordType, String title, Instant recordDate,
-                             Instant receivedAt, Instant eraseAt) {
+                             Instant receivedAt, Instant eraseAt, Integer validationErrors, Integer validationWarnings) {
     }
 
-    public record RecordDetail(RecordView record, RecordSummary.Summary summary) {
+    public record RecordDetail(RecordView record, RecordSummary.Summary summary,
+                               List<com.syncra.hims.abdm.fhir.FhirValidation.Issue> validationIssues) {
     }
 
     @Transactional(readOnly = true)
@@ -606,9 +623,13 @@ public class HiuService {
                         .toList())).toList();
     }
 
-    @Transactional(readOnly = true)
+    /** The list itself shows which hospitals hold what for the patient, so reading it is audited too. */
+    @Transactional
     public List<RecordView> records(String uhid) {
-        return repository.recordsForPatient(patient(uhid).id(), time.now()).stream().map(HiuService::view).toList();
+        PatientDirectory.Patient patient = patient(uhid);
+        List<RecordView> records = repository.recordsForPatient(patient.id(), time.now()).stream().map(HiuService::view).toList();
+        audit.record(Action.READ, "hiu_health_record_list", null, patient.id(), Map.of("records", records.size()));
+        return records;
     }
 
     @Transactional
@@ -618,7 +639,7 @@ public class HiuService {
         Bundle bundle = fhir.decode(repository.bundle(id));
         audit.record(Action.READ, "hiu_health_record", id, record.patientId(),
                 Map.of("hip", String.valueOf(record.hipId()), "type", String.valueOf(record.recordType())));
-        return new RecordDetail(view(record), RecordSummary.of(bundle, time.zone().getId()));
+        return new RecordDetail(view(record), RecordSummary.of(bundle, time.zone().getId()), issues(id));
     }
 
     /** The document exactly as received (FHIR JSON), for download. */
@@ -642,7 +663,19 @@ public class HiuService {
 
     private static RecordView view(HiuRepository.StoredRecord r) {
         return new RecordView(r.id(), r.hipId(), r.hipName(), r.recordType(), r.title(), r.recordDate(), r.receivedAt(),
-                r.eraseAt());
+                r.eraseAt(), r.validationErrors(), r.validationWarnings());
+    }
+
+    private List<com.syncra.hims.abdm.fhir.FhirValidation.Issue> issues(UUID id) {
+        String stored = repository.validationIssues(id);
+        if (stored == null) {
+            return List.of();
+        }
+        try {
+            return List.of(json.readValue(stored, com.syncra.hims.abdm.fhir.FhirValidation.Issue[].class));
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private PatientDirectory.Patient patient(String uhid) {
@@ -711,10 +744,6 @@ public class HiuService {
 
     static String sha256(String value) {
         return digest("SHA-256", value);
-    }
-
-    private static String md5(String value) {
-        return digest("MD5", value);
     }
 
     private static String digest(String algorithm, String value) {

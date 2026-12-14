@@ -20,10 +20,12 @@ modelled on C-DAC's e-Sushrut architecture.
 | 11 | Nursing station: 50-bed ward board and housekeeping, bedside charting and MAR, structured discharge summary, ward indents to the pharmacy | **Done** |
 | 12 | Billing & cash counter desk; fixed-price packages; CGHS / PM-JAY / insurance policies and claims; payer split in the FHIR Invoice | **Done** |
 | 13 | Operation theatre (slots, PAC gate, anaesthesia and intra-operative records, consumables on the IPD bill); emergency & casualty with triage and the MLC register; inpatient medicines on the IPD bill, stock adjustments and returns; MIS dashboards | **Done** |
+| 14 | m-Consultation (telemedicine, e-Sushrut flows): health-worker and tele-desk intake with provisional registration and red-flag screening, the doctors' queue with video, the signed prescription filed as a PDF; ABDM HIU records validated against FHIR R4 in an External Records drawer; ABDM sandbox checklist; Spring Boot 3.5; HTTPS edge; production configuration check | **Done** |
 
-**In the specification but not built yet:** a DICOM Modality Worklist for the scanners,
-Camunda workflows, and telemedicine. ABHA creation by biometric or demographic
-authentication is also not built (OTP only).
+**In the specification but not built yet:** a DICOM Modality Worklist for the scanners
+and Camunda workflows. ABHA creation by biometric or demographic authentication is not
+built (OTP only), and patients cannot yet request an m-Consultation from their own
+phone (a health worker or the tele-desk raises it for them).
 
 ## Quick start
 
@@ -43,19 +45,26 @@ The development accounts share one password, written at the top of
 `make seed-demo` refuse to run when `.env` says `SYNCRA_ENVIRONMENT=production`. On a
 hospital server, the administrator creates accounts on the Administration desk.
 
-On a hospital server, leave out the dev overrides:
+On a hospital server, leave out the dev overrides and run the HTTPS edge (browsers give the
+microphone for dictation and the camera for m-Consultation video only to HTTPS pages):
 
 ```bash
-docker compose -f docker-compose.yml up -d --build
+docker compose -f docker-compose.yml --profile tls up -d --build   # or: make up-tls
+make check-prod                                                     # what is still not production-ready
 ```
+
+The certificate goes in `infra/tls/` (hospital CA or Let's Encrypt: see
+[`infra/tls/README.md`](infra/tls/README.md); `./scripts/dev-tls.sh` makes one for development and
+pilots). Desks are then opened at `https://<SYNCRA_TLS_SERVER_NAME>/`.
 
 `make help` lists the shortcuts (`make test`, `make token`, `make logs`, …).
 
 ## Architecture
 
 ```
-                 Browsers (Doctor Desk, Front Office)        CT / CR / USG modalities
-                               │ HTTPS/WSS :8080                      │ DICOM C-STORE :4242
+   Browsers (desks), ABDM, other hospitals                    CT / CR / USG modalities
+                               │ HTTPS/WSS :443                       │ DICOM C-STORE :4242
+                        edge (TLS, profile tls) ─► doctor-desk (nginx: desks + same-origin API)
                                ▼                                      ▼
   ┌──────────────── app network ─────────────────────────────────────────────────────┐
   │  api-gateway  ── JWT ─┬─► patient-service (Step 3)   /api/v1/patients|opd|ipd/** │
@@ -63,6 +72,7 @@ docker compose -f docker-compose.yml up -d --build
   │                       ├─► iam-service                /api/v1/auth|iam/**          │
   │                       ├─► pharmacy-service           /api/v1/pharmacy/**          │
   │                       ├─► abdm-service (Step 6)      /api/v1/abdm/**              │
+  │                       ├─► patient-service            /api/v1/teleconsult/**       │
   │  ABDM gateway ─ ABDM JWT ─► abdm-service             /api/v3/** (callbacks)       │
   │  Other HIPs ─ URL secret ─► abdm-service             /hiu/v3/data/push/*          │
   │                       ├─► ai-service (FastAPI)       /api/v1/ai/**, /ws/ai/**     │
@@ -82,7 +92,8 @@ docker compose -f docker-compose.yml up -d --build
 | abdm-service | built from `services/abdm-service` | none (reached via the gateway) | — |
 | iam-service | built from `services/iam-service` | none (reached via the gateway) | — |
 | pharmacy-service | built from `services/pharmacy-service` | none (reached via the gateway) | — |
-| doctor-desk | built from `frontend/doctor-desk` (nginx) | `:3000` | — |
+| doctor-desk | built from `frontend/doctor-desk` (nginx) | `:3000` (bind to 127.0.0.1 behind the edge) | — |
+| edge (profile `tls`) | `nginxinc/nginx-unprivileged:1.30-alpine`, `infra/edge` | `:443`, `:80` (redirect) | — |
 | ai-service | built from `services/ai-service` | none | `127.0.0.1:8000` |
 | orthanc | `orthancteam/orthanc:26.9.1` | DICOM `:4242` | HTTP `127.0.0.1:8042` |
 | postgres | `postgres:16-alpine` | none | `127.0.0.1:5432` |
@@ -94,7 +105,7 @@ classes are in [`docs/class-diagram.md`](docs/class-diagram.md).
 
 ## Database schema (Step 2)
 
-`database/init-schema.sql` defines 92 tables and 15 views in 14 schemas, one per
+`database/init-schema.sql` defines 97 tables and 16 views in 15 schemas, one per
 area of the hospital:
 
 | Schema | Contents |
@@ -108,6 +119,7 @@ area of the hospital:
 | `ot` | the two theatre suites, bookings, pre-anaesthesia check-ups, anaesthesia and intra-operative records, amendments, consumables |
 | `emergency` | casualty visits, triage history, the medico-legal case register with injuries and amendments |
 | `mis` | read-only views for the dashboards (no patient identifiers) and the IDSP notifiable-condition list |
+| `teleconsult` | m-Consultation requests, the pre-consultation screening and its answers, video signalling (deleted when the call ends) |
 | `billing` | service catalogue, tariff plans and rates, bills, receipts (`v_bill_balance`) |
 | `imaging` | index of Orthanc studies, kept current from Orthanc's change log |
 | `abdm` | ABHA verifications, care contexts, consents, health-information transfers |
@@ -132,6 +144,10 @@ The database itself enforces the rules that must never break, whichever service 
   intra-operative record.
 - A signed medico-legal case is immutable (amendments only) and every step of it is
   written to the audit log by the database.
+- An m-Consultation with a red-flag screening answer is never ROUTINE; only an active
+  doctor takes one; what was reported at intake never changes; Schedule X drugs are
+  never prescribed by teleconsultation (Telemedicine Practice Guidelines 2020); the
+  signed prescription is filed once as a PDF whose SHA-256 the database checks.
 
 When a rule is broken, the database raises one of four custom error codes, which
 services map to HTTP responses: `SYN01` record is locked, `SYN02` numbering is
@@ -157,7 +173,7 @@ computed one, `MANUAL` where no range applies). A trigger accepts them only for 
 order whose sample is collected, for that order's patient and test, and never changes
 or removes them once written.
 
-`make test-db` runs 94 checks of these rules as the application's database user
+`make test-db` runs 96 checks of these rules as the application's database user
 and rolls everything back afterwards.
 
 ### How initialisation runs
@@ -188,6 +204,11 @@ PostgreSQL is configured with `log_parameter_max_length=0` so that bound values
 
 - **Single entry point.** Only the gateway (and Orthanc's DICOM port, for modalities)
   is published. Datastores sit on an internal network with no internet egress.
+- **HTTPS.** On a hospital server the `edge` container (`--profile tls`) terminates TLS
+  1.2/1.3 for the desks and the ABDM bridge, redirects HTTP and sends HSTS; the desk
+  and gateway ports are then bound to the server itself. `make check-prod` fails while
+  they are reachable over plain HTTP, the certificate is the development one, or any
+  development setting is on.
 - **JWT (HS256).** Every routed path requires a token with a valid signature,
   `iss`, `aud`, `sub`, and an `exp`. The `roles` claim maps to `ROLE_*` authorities.
   The original `Authorization` header goes to services unchanged so each one
@@ -204,7 +225,8 @@ PostgreSQL is configured with `log_parameter_max_length=0` so that bound values
 - **Desk routes.** The gateway also checks roles at the edge for the newer desks:
   `/api/v1/ot/**` doctors, nurses and administrators; `/api/v1/emergency/**` doctors,
   nurses, receptionists, administrators and the MRD; `/api/v1/mis/**` administrators and
-  the MRD. The Patient Service checks each action again.
+  the MRD; `/api/v1/teleconsult/**` health workers, receptionists, nurses, doctors,
+  administrators and the MRD. The Patient Service checks each action again.
 - **Rate limiting.** Redis token bucket, 25 req/s with a burst of 50 per user. It
   fails open if Redis is down. The PACS route isn't rate-limited because viewers
   fetch frames in bursts.
@@ -582,7 +604,13 @@ Staff sign in with a username and password on the web app; the IAM Service
   resets passwords, disables, enables and unlocks accounts, and sets roles. An
   administrator cannot disable their own account or remove their own administrator role.
 - `SYNCRA_IAM_DEVELOPMENT_SIGN_IN=true` (set only in `docker-compose.override.yml`) adds a
-  "development sign-in with a token" link to the sign-in page.
+  "development sign-in with a token" link to the sign-in page. In the `production` profile
+  the IAM Service refuses to start with it on, or with a non-Secure refresh cookie, so
+  production relies on IAM sign-in only (`scripts/dev-token.py` also refuses a production
+  `.env`). `make check-prod` also looks for development (`dev.*`) accounts in the database.
+- Roles: the eleven roles the database accepts for accounts and staff (`HEALTH_WORKER`
+  for ASHAs, ANMs and CHOs at outreach centres included) are exactly those administrators
+  can give, and each opens at least one desk; tests check both.
 
 ### Go-live readiness
 
@@ -807,6 +835,56 @@ audited with its name and period, never a patient.
   surveillance officer), critical lab values with the median time to the call, and
   casualty attendances by triage category with medico-legal cases.
 
+## m-Consultation (teleconsultation)
+
+The three e-Sushrut m-Consultation flows, inside the HIMS (`/api/v1/teleconsult/**`, Patient
+Service; schema `teleconsult`).
+
+1. **Intake** (**m-Consultation** desk; health workers (`HEALTH_WORKER`: ASHA, ANM or CHO at a
+   health and wellness centre, PHC or sub-centre), and the hospital's tele-desk (receptionists,
+   nurses) for patients who phone in):
+   - The patient is found by mobile number or UHID, never by name, so intake staff cannot browse
+     the patient index. A new patient is registered **provisionally** (name, gender, age, mobile,
+     village); a likely duplicate (same mobile, first name and gender) is refused with its UHID. The
+     front office sees "Provisional: complete the details", and saving the full record clears it.
+   - Every pre-consultation screening question is answered (12 seeded; 7 are red flags such as
+     breathlessness, chest pain, stroke signs or heavy bleeding). A red-flag "yes" makes ROUTINE
+     impossible (`422 RED_FLAG_SEVERITY`, and `SYN04` in the database). While the complaint is typed,
+     the AI service (`POST /api/v1/ai/triage/screen`) reads it in English, Hindi or Hinglish and points
+     at red flags not yet ticked ("seene mein dard" → chest pain). It only advises; the answers decide.
+   - Severity (routine, urgent, emergency), the health worker's centre (remembered on the computer),
+     a call-back mobile and optional vitals (stored on the teleconsultation encounter) complete the
+     request (`TCR/26-27/000001`). A patient has one open request at a time.
+2. **The doctor** (Doctor Desk, **m-Consultation** queue beside the OPD queue): requests in order of
+   severity, then waiting time, with red flags and the centre. Taking one opens the patient's
+   workspace with the intake (complaint, screening, vitals) and the video. The consultation is written
+   and signed as any other, with Shrutlekhan dictation and the drug-safety check. Schedule X drugs are
+   refused for teleconsultations. The doctor can return the request to the queue (before anything is
+   prescribed) or complete it as prescribed, advice only, visit the hospital or refer to emergency
+   (the last two with a note).
+3. **The prescription**: signing a teleconsultation files the signed prescription in the encounter
+   as an A4 PDF (Apache PDFBox), in the same transaction. The PDF carries the doctor's name,
+   qualification and council registration, the patient's name, UHID, age and gender, the complaints,
+   diagnoses, medicines and advice, and the Telemedicine Practice Guidelines 2020 statement. The
+   database keeps it write-once and checks its SHA-256 (`clinical.encounter_document`). The health
+   worker downloads it for the patient (audited as an export).
+
+**Video.** WebRTC between the doctor's desk and the computer with the patient, signalled through the
+Patient Service. The offer, answer and network candidates are stored only while the call lasts. Audio and
+video go directly between the two browsers, or through the hospital's TURN server
+(`SYNCRA_TELECONSULT_ICE_SERVERS`), and nothing is recorded. With `SYNCRA_TELECONSULT_VIDEO_LINK_BASE` set
+(a self-hosted Jitsi Meet, for example), each consultation also gets a room link for a patient joining
+from their own phone. Browsers allow the camera only over HTTPS (the edge).
+
+**Records and reports.** A teleconsultation is a `TELE` encounter: ABDM shares it as an OP
+consultation (FHIR encounter class `VR`, virtual) with its prescription and vitals, and the MIS
+reads `mis.v_teleconsult` (department, severity, outcome, waiting time; no identifiers). Every
+request, start, release, completion, cancellation, read and download is audited without the
+complaint or the screening answers.
+
+**Not built:** billing for teleconsultations (they are not charged), and patients raising requests
+from their own phone (a patient portal would need its own sign-in by mobile OTP).
+
 
 ## ABDM (Step 6)
 
@@ -958,15 +1036,18 @@ only in memory.
 
 **To confirm in the ABDM sandbox.** The simulated gateway follows the V3 documentation
 available at the time. Some message details came from community guides because the
-official pages couldn't be read; check these in the first sandbox run and adjust them
-in `AbdmPaths` and the handlers:
+official pages couldn't be read. Each is a setting, so what the first sandbox run shows is
+applied in `.env` without a code change. The Administration desk's **Go-live readiness** tab
+lists them (`GET /api/v1/abdm/sandbox-checklist`) with their current values and whether each
+was confirmed (`SYNCRA_ABDM_SANDBOX_CONFIRMED`):
 
-- the callback paths, including the `user-initiated-linking` ones, and the ABHA enrolment
-  paths (`/v3/enrollment/...`, the `Transaction_Id` header on address suggestions);
-- whether ABHA numbers in `generate-token` are hyphenated;
-- the `checksum` encoding (hex MD5 of the plain record);
-- the format of HIP error codes;
-- whether ABDM's tokens should be pinned to an issuer (`SYNCRA_ABDM_TOKEN_ISSUER`).
+| Detail | Setting (default) |
+|---|---|
+| Outbound paths (`AbdmPaths`, e.g. `consent/v3/fetch`, the ABHA enrolment paths) | `SYNCRA_ABDM_SANDBOX_PATH_OVERRIDES=HIU_CONSENT_FETCH=/…` (none); refused at startup for unknown names or inbound paths, which ABDM calls and stay in `AbdmPaths` |
+| ABHA numbers in `generate-token` and link requests | `SYNCRA_ABDM_SANDBOX_ABHA_NUMBER_FORMAT` (`HYPHENATED`, or `DIGITS`) |
+| The `checksum` of pushed records | `SYNCRA_ABDM_SANDBOX_CHECKSUM_ENCODING` (`MD5_HEX`, `MD5_BASE64`, `SHA256_HEX`); records received are accepted in any of these |
+| HIP error codes in `on-*` replies | `SYNCRA_ABDM_SANDBOX_ERROR_FORMAT` (`NUMERIC` 1400, or `ABDM_STRING` "ABDM-1400") |
+| The issuer of ABDM's callback tokens | `SYNCRA_ABDM_TOKEN_ISSUER` (not pinned; "action needed" with the production consent manager) |
 
 Validation against the NRCES profiles themselves also happens there.
 
@@ -983,7 +1064,9 @@ document from the encounter's record:
 
 ### Milestone 3: records from other hospitals (HIU)
 
-On the Doctor Desk's **Other hospitals** tab a doctor asks for the patient's consent:
+From the Doctor Desk's **External Records** drawer (**Other hospitals (ABDM)**, or Alt+6, over the
+consultation) a doctor asks for the patient's consent (`POST /api/v1/abdm/hiu/consents`, also
+`/consent-requests`):
 which kinds of record, from when to when, and until when they may be kept here (at most
 30 days, `SYNCRA_ABDM_HIU_MAX_RETENTION_DAYS`). The patient must have a verified ABHA
 address. Then:
@@ -996,12 +1079,18 @@ address. Then:
 3. Records are requested from that hospital with a one-time Curve25519 key (kept in
    memory only, never in the database or Redis, which persists to disk) and a one-time
    push URL under `SYNCRA_ABDM_PUBLIC_URL` (no URL configured: nothing is requested).
-4. The hospital pushes the encrypted documents. Each is decrypted, its checksum verified
-   and parsed as FHIR R4, then stored until the keep-until date. What could not be
-   accepted is reported back to ABDM per care context (`health-information/notify`).
+4. The hospital pushes the encrypted documents. Each is decrypted (Fidelius, with the
+   one-time key), its checksum verified, parsed as FHIR R4 and **validated with HAPI's R4
+   validator**, then stored until the keep-until date with the validation result. A readable
+   record that does not fully conform is accepted and flagged for the doctor ("2 FHIR issues",
+   with the issues listed); one that cannot be decrypted, matched to its checksum or parsed is
+   not. What could not be accepted is reported back to ABDM per care context
+   (`health-information/notify`). The sending hospital's key material is used for the
+   decryption only and never stored.
 5. The doctor sees each request, the hospitals that answered, the transfer status, and
-   the records, summarised for reading (a value with its unit and flag, a medicine with
-   its dosage…) or downloaded as FHIR. Every read and download is audited.
+   the records (consultations, prescriptions, discharge summaries, lab reports and the
+   rest), summarised for reading (a value with its unit and flag, a medicine with its
+   dosage…) or downloaded as FHIR. The list, every read and every download are audited.
 6. If the patient withdraws consent, or the keep-until date passes, the records are
    deleted. A failed transfer can be asked for again.
 
@@ -1016,15 +1105,15 @@ the `hiStatus` values an HIU reports (`OK` / `ERRORED` here).
 
 ```bash
 make test           # all of the below except test-db (about 15 minutes)
-make test-gateway   # 20 tests: auth, audience/expiry/signature, CB fallback, CORS, request id, dictation roles, routes (OT, casualty, MLC and MIS by role), sign-in, PACS viewer cookie, PACS proxy against a stand-in Orthanc (service credentials only, no cookie forwarded, no credential prompt), ABDM callbacks and data push
-make test-patient   # 69 tests: domain rules, lab range flagging + API/EMR tests (registration and ETag edits, diagnoses, notes, orders, server-side result flags stored per value and final, critical-result call log, vaccinations, PACS index, CDSS at signing, MAR, structured discharge summary, bed released before discharge, go-live readiness and range sign-off, OT slots/PAC gate/theatre records/consumables, casualty registration/triage/MLC/identify and merge/admit and theatre transfer, MIS aggregates without identifiers) against a real Postgres 16
-make test-iam       # 6 tests: password rules, sign-in, lockout, refresh rotation and reuse, administration
+make test-gateway   # 20 tests: auth, audience/expiry/signature, CB fallback, CORS, request id, dictation roles, routes (OT, casualty, MLC, MIS and m-Consultation by role), sign-in, PACS viewer cookie, PACS proxy against a stand-in Orthanc (service credentials only, no cookie forwarded, no credential prompt), ABDM callbacks and data push
+make test-patient   # 71 tests: m-Consultation (provisional registration and duplicates, screening and red-flag severity, health workers see their own, queue and taking, video signalling by side, no Schedule X, prescription PDF archived and its checksum, release, outcomes, cancellation, audit without the complaint), domain rules, lab range flagging + API/EMR tests (registration and ETag edits, diagnoses, notes, orders, server-side result flags stored per value and final, critical-result call log, vaccinations, PACS index, CDSS at signing, MAR, structured discharge summary, bed released before discharge, go-live readiness and range sign-off, OT slots/PAC gate/theatre records/consumables, casualty registration/triage/MLC/identify and merge/admit and theatre transfer, MIS aggregates without identifiers) against a real Postgres 16
+make test-iam       # 9 tests: password rules, sign-in, lockout, refresh rotation and reuse, administration, the role catalogue matches the database (health worker included), production refuses development sign-in and insecure cookies
 make test-pharmacy  # 9 tests: goods receipt rules, FEFO requisition and dispensing, never expired stock, Schedule X, write-off, count adjustments, supplier returns, batch ledger, inpatient medicines on the IPD bill, H1 register, ward indents (FEFO issue, shortage, decline, audit, returns)
 make test-billing   # 22 tests: bed-day census, package coverage, rounding, amount in words; OPD/IPD/payment/print API tests; OPD slip preview; packages (inclusions, allowances, split bed-days, discounts); PM-JAY claim lifecycle and payer/patient split; package and payer masters; pharmacy GST invoice at MRP; OT time, anaesthesia, consumables and ward medicines on the IPD bill once, covered by a package
-make test-abdm      # 64 tests: Fidelius vs reference vectors, FHIR validation of all eight record types, coded lab values (one Observation per stored value, its interval), structured discharge summary, insured IPD invoice (payer, split, package inclusions; audited export), ABHA OTP and Aadhaar enrolment, Scan & Share, HIP- and patient-initiated linking, consent, encrypted transfer, HIU consent and data push, callback auth
-make test-ai        # 66 tests: extraction (incl. diagnoses, ICD-10), CDSS rules, pause segmentation, dictation protocol, health
-make test-web       # 162 tests: Doctor Desk flows, billing counter (OPD preview and slip, packages, advances, payer share, claim settlement, discounts, voids, cancellation refused, cards never Aadhaar, package master), nursing station (ward board, housekeeping, admit, transfer errors, vitals, MAR, discharge summary, death, indents), orders/notes/allergies/vaccinations (given here, from the card, not given, expired vial, entered in error), go-live readiness and sign-off, records from other hospitals, lab and imaging desks, critical calls, front office (search, duplicates side by side, ETag edits, ABHA OTP and Aadhaar enrolment, Scan & Share, OPD queue), waiting-area display, administration, pharmacy (incl. issuing ward indents, inpatient charging, count adjustment, supplier return, ledger, read-only for administrators), OT desk (board, PAC gate, roles, booking clash), casualty desk (unidentified registration, triage with GCS, MLC), MIS (OPD, IPD, surveillance), sign-in; + production build
-make test-db        # 94 schema checks as the app role (postgres must be running; rolled back)
+make test-abdm      # 71 tests: Fidelius vs reference vectors, FHIR validation of all eight record types and their stable resource ids, teleconsultations as virtual encounters, sandbox settings (path overrides, ABHA number format, checksum encodings, error format, issuer pinning), coded lab values (one Observation per stored value, its interval), structured discharge summary, insured IPD invoice (payer, split, package inclusions; audited export), ABHA OTP and Aadhaar enrolment, Scan & Share, HIP- and patient-initiated linking, consent, encrypted transfer, HIU consent (also at /consents) and data push with HAPI validation of what is received (a non-conforming record flagged, Base64 checksums), audited record list, callback auth
+make test-ai        # 91 tests: extraction (incl. diagnoses, ICD-10), CDSS rules, m-Consultation red flags in English, Hindi and Hinglish (negations ignored), pause segmentation, dictation protocol, health
+make test-web       # 170 tests: m-Consultation (intake with provisional registration, AI red-flag hint, ROUTINE refused on red flags; the patient side joining the call, prescription PDF download, cancellation; the doctor's queue, intake header, External Records drawer, outcomes; WebRTC offer/answer/candidates, a late join ignoring an ended call), every role has a desk, ABDM sandbox checklist, FHIR validation badges, Doctor Desk flows, billing counter (OPD preview and slip, packages, advances, payer share, claim settlement, discounts, voids, cancellation refused, cards never Aadhaar, package master), nursing station (ward board, housekeeping, admit, transfer errors, vitals, MAR, discharge summary, death, indents), orders/notes/allergies/vaccinations (given here, from the card, not given, expired vial, entered in error), go-live readiness and sign-off, records from other hospitals, lab and imaging desks, critical calls, front office (search, duplicates side by side, ETag edits, ABHA OTP and Aadhaar enrolment, Scan & Share, OPD queue), waiting-area display, administration, pharmacy (incl. issuing ward indents, inpatient charging, count adjustment, supplier return, ledger, read-only for administrators), OT desk (board, PAC gate, roles, booking clash), casualty desk (unidentified registration, triage with GCS, MLC), MIS (OPD, IPD, surveillance), sign-in; + production build
+make test-db        # 96 schema checks as the app role (postgres must be running; rolled back)
 ```
 
 ## Notes
@@ -1038,11 +1127,17 @@ make test-db        # 94 schema checks as the app role (postgres must be running
   and the per-value lab observations and range sign-off in
   `database/upgrades/2026-12-lab-observations-signoff.sql` (it moves stored values out of
   the old `result_values` column, then drops it), and the operation theatre, casualty,
-  MIS and pharmacy ledger changes in `database/upgrades/2026-12-ot-emergency-mis.sql`;
+  MIS and pharmacy ledger changes in `database/upgrades/2026-12-ot-emergency-mis.sql`, and
+  m-Consultation, the health-worker role and HIU record validation in
+  `database/upgrades/2026-12-teleconsult-hiu-validation.sql`;
   run each once, in that order, as the schema owner (instructions in the files). Adopt Flyway (or
   similar) before go-live so a hospital's data is upgraded in place.
-- **Spring Boot 3.2.12** is used as specified. The 3.2 line no longer gets
-  open-source support. Moving to a current 3.x release is recommended before go-live.
+- **Spring Boot 3.5.16** (Spring Cloud 2025.0.3 for the gateway, whose properties now live
+  under `spring.cloud.gateway.server.webflux`). 3.5 is the last 3.x line and the only one
+  still maintained: its open-source support ended on 30 June 2026 and commercial support
+  runs to 2032, while 3.3 is out of all support and 3.4's commercial support ends on
+  31 December 2026. Plan the move to Spring Boot 4 (Jakarta EE 11, Spring Framework 7)
+  for continued open-source fixes.
 - Redis 8 is licensed AGPLv3/RSALv2/SSPLv1. Running it unmodified as a separate
   server places no obligations on Syncra code. Valkey is a drop-in BSD alternative.
 - `ORTHANC_STORAGE` can point to the imaging RAID (for example `/srv/syncra/dicom`)

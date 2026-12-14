@@ -26,22 +26,24 @@ import { QueuePanel } from './QueuePanel';
 import { RecordedSummary } from './RecordedSummary';
 import { Badge } from './ui';
 import { VaccinationsPanel } from './VaccinationsPanel';
-import { ExternalRecordsPanel } from './ExternalRecordsPanel';
+import { ExternalRecordsDrawer } from './ExternalRecordsDrawer';
 import { VitalsSection } from './VitalsSection';
+import { type TeleConfig, type TeleDetail, type TeleOutcome, type TeleView, teleconsult } from '../api/teleconsult';
+import { TeleHeader, TeleQueuePanel } from './teleconsult/DoctorTele';
 
 const QUEUE_REFRESH_MS = 15_000;
 const DEPARTMENT_KEY = 'syncra.doctorDesk.department';
 
 
-type Tab = 'consultation' | 'orders' | 'notes' | 'allergies' | 'vaccinations' | 'external';
+type Tab = 'consultation' | 'orders' | 'notes' | 'allergies' | 'vaccinations';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'consultation', label: 'Consultation' },
   { id: 'orders', label: 'Orders & results' },
   { id: 'notes', label: 'Notes' },
   { id: 'allergies', label: 'Allergies' },
   { id: 'vaccinations', label: 'Vaccinations' },
-  { id: 'external', label: 'Other hospitals' },
 ];
+type QueueMode = 'opd' | 'tele';
 
 function storedDepartment(): string {
   try {
@@ -52,9 +54,10 @@ function storedDepartment(): string {
 }
 
 /**
- * The Doctor Desk: today's queue on the left, the selected patient's encounter
- * on the right. Dictation fills the vitals, complaints and prescription live;
- * the doctor reviews, edits and signs everything in one action.
+ * The Doctor Desk: today's queue on the left (the OPD tokens, or the m-Consultation requests), the
+ * selected patient's encounter on the right. Dictation fills the vitals, complaints and prescription live;
+ * the doctor reviews, edits and signs everything in one action. Records from other hospitals open in a
+ * drawer (Alt+6).
  */
 export function DoctorDesk({ session, onDeskChange }: { session: Session; onDeskChange?(desk: DeskId): void }) {
   const [departments, setDepartments] = useState<Department[]>([]);
@@ -75,10 +78,17 @@ export function DoctorDesk({ session, onDeskChange }: { session: Session; onDesk
   const [critical, setCritical] = useState<CriticalResult[]>([]);
   const isDoctor = session.roles.includes('DOCTOR');
   const isClinical = isDoctor || session.roles.includes('NURSE');
+  const [mode, setMode] = useState<QueueMode>('opd');
+  const [teleConfig, setTeleConfig] = useState<TeleConfig | null>(null);
+  const [teleQueue, setTeleQueue] = useState<TeleView[] | null>(null);
+  const [teleDepartment, setTeleDepartment] = useState('');
+  const [tele, setTele] = useState<TeleDetail | null>(null);
+  const [externalOpen, setExternalOpen] = useState(false);
+  const encounterId = visit?.encounterId ?? tele?.summary.request.encounterId ?? null;
 
   const lastSessionRef = useRef<string | null>(null);
   const dictation = useDictation({
-    encounterId: visit?.encounterId ?? null,
+    encounterId,
     language,
     token: session.token,
     onExtraction: (extraction: Extraction, sessionId: string) => {
@@ -112,6 +122,28 @@ export function DoctorDesk({ session, onDeskChange }: { session: Session; onDesk
     // Who the notes and orders are attributed to; without a staff record notes are read-only.
     endpoints.me().then(setMe, () => setMe(null));
   }, []);
+
+  // m-Consultation: doctors also see the teleconsultation queue.
+  const refreshTele = useCallback(async () => {
+    if (!isDoctor) return;
+    try {
+      setTeleQueue(await teleconsult.queue(teleDepartment || undefined));
+    } catch {
+      // keep the last list; the next refresh tries again
+    }
+  }, [isDoctor, teleDepartment]);
+
+  useEffect(() => {
+    if (!isDoctor) return undefined;
+    teleconsult.config().then(setTeleConfig, () => setTeleConfig(null));
+    return undefined;
+  }, [isDoctor]);
+
+  useEffect(() => {
+    void refreshTele();
+    const timer = window.setInterval(() => document.visibilityState === 'visible' && void refreshTele(), QUEUE_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [refreshTele]);
 
   // The doctor's own critical results still waiting for acknowledgement (refreshed with the queue).
   const refreshCritical = useCallback(async () => {
@@ -159,10 +191,7 @@ export function DoctorDesk({ session, onDeskChange }: { session: Session; onDesk
     }
   }, [report]);
 
-  const select = useCallback((next: Visit) => {
-    if (dictating || next.visitId === visit?.visitId) return;
-    if (unsaved && !window.confirm('Discard the unsigned notes for the current patient?')) return;
-    setVisit(next);
+  const resetWorkspace = useCallback(() => {
     setRecord(null);
     setTab('consultation');
     setOpened(new Set(['consultation']));
@@ -171,10 +200,73 @@ export function DoctorDesk({ session, onDeskChange }: { session: Session; onDesk
     setWarnings([]);
     setProblems([]);
     setNotice(null);
+    setExternalOpen(false);
     dictation.setTranscript('');
     lastSessionRef.current = null;
+  }, [dictation]);
+
+  const select = useCallback((next: Visit) => {
+    if (dictating || next.visitId === visit?.visitId) return;
+    if (unsaved && !window.confirm('Discard the unsigned notes for the current patient?')) return;
+    setVisit(next);
+    setTele(null);
+    resetWorkspace();
     void loadRecord(next.encounterId);
-  }, [dictating, visit, unsaved, loadRecord, dictation]);
+  }, [dictating, visit, unsaved, loadRecord, resetWorkspace]);
+
+  /** Takes a waiting m-Consultation (or reopens the doctor's own one in progress). */
+  const takeTele = useCallback(async (view: TeleView) => {
+    if (dictating || view.request.id === tele?.summary.request.id) return;
+    if (unsaved && !window.confirm('Discard the unsigned notes for the current patient?')) return;
+    setBusy(true);
+    try {
+      const detail = view.request.status === 'WAITING'
+        ? await teleconsult.start(view.request.id) : await teleconsult.detail(view.request.id);
+      setVisit(null);
+      setTele(detail);
+      resetWorkspace();
+      void loadRecord(detail.summary.request.encounterId);
+      await refreshTele();
+    } catch (error) {
+      report(error);
+      await refreshTele();
+    } finally {
+      setBusy(false);
+    }
+  }, [dictating, tele, unsaved, resetWorkspace, loadRecord, refreshTele, report]);
+
+  const releaseTele = useCallback(async () => {
+    if (!tele) return;
+    if (unsaved && !window.confirm('Discard the unsigned notes for this patient?')) return;
+    setBusy(true);
+    try {
+      await teleconsult.release(tele.summary.request.id);
+      setTele(null);
+      resetWorkspace();
+      done('Returned to the m-Consultation queue.');
+      await refreshTele();
+    } catch (error) {
+      report(error);
+    } finally {
+      setBusy(false);
+    }
+  }, [tele, unsaved, resetWorkspace, done, refreshTele, report]);
+
+  const completeTele = useCallback(async (outcome: TeleOutcome, note: string) => {
+    if (!tele) return;
+    if (isDirty(form) && !window.confirm('The consultation below is not signed. Complete without signing it?')) return;
+    setBusy(true);
+    try {
+      const detail = await teleconsult.complete(tele.summary.request.id, outcome, note || undefined);
+      setTele(detail);
+      done(`${detail.summary.request.number} completed.`);
+      await Promise.all([refreshTele(), loadRecord(detail.summary.request.encounterId)]);
+    } catch (error) {
+      report(error);
+    } finally {
+      setBusy(false);
+    }
+  }, [tele, form, done, refreshTele, loadRecord, report]);
 
   const callNext = useCallback(async () => {
     if (!department || dictating) return;
@@ -207,7 +299,7 @@ export function DoctorDesk({ session, onDeskChange }: { session: Session; onDesk
   }, [visit, refreshQueue, loadRecord, report]);
 
   const sign = useCallback(async (completeVisit: boolean) => {
-    if (!visit || dictating || !isDoctor) return;
+    if (!encounterId || dictating || !isDoctor) return;
     const found = validate(form);
     const unexplained = missingOverrides(cdss.result?.alerts ?? [], form.cdssOverrides);
     if (unexplained.length > 0) {
@@ -218,11 +310,25 @@ export function DoctorDesk({ session, onDeskChange }: { session: Session; onDesk
     if (!isDirty(form) && !completeVisit) return;
     setBusy(true);
     try {
-      const saved = await endpoints.signConsultation(visit.encounterId, toConsultationRequest(form, completeVisit));
+      const saved = await endpoints.signConsultation(encounterId, toConsultationRequest(form, completeVisit && !tele));
       setRecord(saved);
       setForm(emptyForm());
       setWarnings([]);
       dictation.setTranscript('');
+      if (tele) {
+        // m-Consultation: the signed prescription is now filed as a PDF in the encounter.
+        const requestId = tele.summary.request.id;
+        const prescribed = saved.prescriptions.some((p) => p.status === 'ISSUED');
+        const detail = completeVisit
+          ? await teleconsult.complete(requestId, prescribed ? 'PRESCRIBED' : 'ADVICE_ONLY')
+          : await teleconsult.detail(requestId);
+        setTele(detail);
+        setNotice({ kind: 'ok', text: completeVisit ? 'Signed. Prescription PDF filed and m-Consultation completed.'
+          : 'Signed. Prescription PDF filed in the record.' });
+        await refreshTele();
+        if (completeVisit) await loadRecord(encounterId);
+        return;
+      }
       setNotice({ kind: 'ok', text: completeVisit ? 'Signed. Prescription issued and visit completed.' : 'Signed. Prescription issued.' });
       await refreshQueue();
     } catch (error) {
@@ -232,7 +338,7 @@ export function DoctorDesk({ session, onDeskChange }: { session: Session; onDesk
     } finally {
       setBusy(false);
     }
-  }, [visit, dictating, isDoctor, form, cdss.result, dictation, refreshQueue, report]);
+  }, [encounterId, tele, dictating, isDoctor, form, cdss.result, dictation, refreshQueue, refreshTele, loadRecord, report]);
 
   const reextract = useCallback(async () => {
     const sessionId = lastSessionRef.current;
@@ -247,16 +353,19 @@ export function DoctorDesk({ session, onDeskChange }: { session: Session; onDesk
   }, [dictation.transcript, report]);
 
   const toggleDictation = useCallback(() => {
-    if (!visit || closed) return;
+    if (!encounterId || closed) return;
     if (dictation.status === 'listening') void dictation.stop();
     else if (!dictating) dictation.start();
-  }, [visit, closed, dictation, dictating]);
+  }, [encounterId, closed, dictation, dictating]);
 
-  // Keyboard-first: Alt+M mic, Alt+N call next, Alt+1..6 tabs, Ctrl/Cmd+Enter sign & complete.
+  // Keyboard-first: Alt+M mic, Alt+N call next, Alt+1..5 tabs, Alt+6 other hospitals, Ctrl/Cmd+Enter sign & complete.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      const tabIndex = event.altKey ? ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6'].indexOf(event.code) : -1;
-      if (tabIndex >= 0 && visit) {
+      const tabIndex = event.altKey ? ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5'].indexOf(event.code) : -1;
+      if (event.altKey && event.code === 'Digit6' && encounterId && isDoctor && !dictating) {
+        event.preventDefault();
+        setExternalOpen((open) => !open);
+      } else if (tabIndex >= 0 && encounterId) {
         event.preventDefault();
         openTab(TABS[tabIndex]!.id);
       } else if (event.altKey && event.code === 'KeyM') {
@@ -275,9 +384,10 @@ export function DoctorDesk({ session, onDeskChange }: { session: Session; onDesk
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [toggleDictation, callNext, sign, openTab, tab, visit]);
+  }, [toggleDictation, callNext, sign, openTab, tab, encounterId, isDoctor, dictating]);
 
-  const editable = Boolean(visit) && !closed && isDoctor;
+  const editable = Boolean(encounterId) && !closed && isDoctor;
+  const teleWaiting = teleQueue?.filter((v) => v.request.status === 'WAITING').length ?? 0;
 
   return (
     <div className="flex h-full flex-col">
@@ -289,29 +399,54 @@ export function DoctorDesk({ session, onDeskChange }: { session: Session; onDesk
       }} />
 
       <div className="grid min-h-0 flex-1 grid-cols-[19rem_1fr]">
-        <QueuePanel
-          departments={departments}
-          department={department}
-          onDepartmentChange={setDepartment}
-          queue={queue}
-          selectedVisitId={visit?.visitId ?? null}
-          onSelect={select}
-          onCallNext={() => void callNext()}
-          busy={busy}
-          locked={dictating}
-        />
+        <div className={`flex min-h-0 flex-col ${mode === 'tele' ? 'border-r border-slate-200' : ''}`}>
+          {isDoctor && (
+            <div role="group" aria-label="Queues" className="flex shrink-0 border-b border-r border-slate-200 bg-slate-50 text-[12px]">
+              {(['opd', 'tele'] as const).map((m) => (
+                <button key={m} type="button" aria-pressed={mode === m} onClick={() => setMode(m)}
+                  className={`flex flex-1 items-center justify-center gap-1 border-b-2 py-1 font-medium ${mode === m ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-600 hover:text-slate-900'}`}>
+                  {m === 'opd' ? 'OPD queue' : 'm-Consultation'}
+                  {m === 'tele' && teleWaiting > 0 && <Badge tone="red" title="Waiting">{teleWaiting}</Badge>}
+                </button>
+              ))}
+            </div>
+          )}
+          {mode === 'opd' ? (
+            <QueuePanel
+              departments={departments}
+              department={department}
+              onDepartmentChange={setDepartment}
+              queue={queue}
+              selectedVisitId={visit?.visitId ?? null}
+              onSelect={select}
+              onCallNext={() => void callNext()}
+              busy={busy}
+              locked={dictating}
+            />
+          ) : (
+            <TeleQueuePanel departments={departments} department={teleDepartment} onDepartmentChange={setTeleDepartment}
+              queue={teleQueue} selectedId={tele?.summary.request.id ?? null} onTake={(v) => void takeTele(v)}
+              busy={busy} locked={dictating} />
+          )}
+        </div>
 
         <main className="flex min-h-0 flex-col bg-white">
-          {!visit ? (
+          {!visit && !tele ? (
             <div className="m-auto text-center text-slate-400">
-              <p className="text-base">Select a patient from the queue</p>
-              <p className="mt-1 text-[12px]">or press <kbd>Alt</kbd>+<kbd>N</kbd> to call the next token</p>
+              <p className="text-base">{mode === 'tele' ? 'Take an m-Consultation request from the queue' : 'Select a patient from the queue'}</p>
+              {mode === 'opd' && <p className="mt-1 text-[12px]">or press <kbd>Alt</kbd>+<kbd>N</kbd> to call the next token</p>}
             </div>
           ) : (
             <>
-              <PatientHeader visit={visit} record={record} onAction={(a) => void visitAction(a)} busy={busy} locked={dictating}
-                onOpenAllergies={() => openTab('allergies')} />
-              <WorkspaceTabs tab={tab} record={record} onOpen={openTab} locked={dictating} />
+              {visit ? (
+                <PatientHeader visit={visit} record={record} onAction={(a) => void visitAction(a)} busy={busy} locked={dictating}
+                  onOpenAllergies={() => openTab('allergies')} />
+              ) : tele && (
+                <TeleHeader detail={tele} config={teleConfig} busy={busy} locked={dictating} onRelease={() => void releaseTele()}
+                  onComplete={(outcome, note) => void completeTele(outcome, note)} onError={report} />
+              )}
+              <WorkspaceTabs tab={tab} record={record} onOpen={openTab} locked={dictating}
+                onOpenExternal={isDoctor && record ? () => setExternalOpen(true) : undefined} />
               {tab === 'consultation' && !closed && isDoctor && (
                 <DictationBar
                   status={dictation.status}
@@ -364,7 +499,7 @@ export function DoctorDesk({ session, onDeskChange }: { session: Session; onDesk
                   </>
                 )}
               </div>
-              {(['orders', 'notes', 'allergies', 'vaccinations', 'external'] as const).map((id) => (
+              {(['orders', 'notes', 'allergies', 'vaccinations'] as const).map((id) => (
                 <div key={id} id={`tab-${id}`} role="tabpanel" aria-labelledby={`tab-button-${id}`} hidden={tab !== id}
                   className="min-h-0 flex-1 overflow-y-auto">
                   {!record ? (
@@ -378,8 +513,6 @@ export function DoctorDesk({ session, onDeskChange }: { session: Session; onDesk
                   ) : opened.has(id) && id === 'vaccinations' ? (
                     <VaccinationsPanel key={record.patient.uhid} record={record} canRecord={isClinical && record.status !== 'CANCELLED'}
                       onError={report} onDone={done} />
-                  ) : opened.has(id) && id === 'external' ? (
-                    <ExternalRecordsPanel key={record.patient.uhid} uhid={record.patient.uhid} isDoctor={isDoctor} onError={report} onDone={done} />
                   ) : opened.has(id) && id === 'allergies' ? (
                     <AllergiesPanel key={record.patient.uhid} uhid={record.patient.uhid} canEdit={isClinical} refreshKey={record}
                       onChanged={() => loadRecord(record.encounterId)} onError={report} onDone={done} />
@@ -400,7 +533,7 @@ export function DoctorDesk({ session, onDeskChange }: { session: Session; onDesk
                       Sign
                     </button>
                     <button type="button" className="btn-primary" onClick={() => void sign(true)} disabled={busy || dictating} title="Ctrl+Enter">
-                      Sign &amp; complete visit <kbd className="border-indigo-400 bg-indigo-500 text-indigo-100">Ctrl+↵</kbd>
+                      {tele ? 'Sign & complete m-Consultation' : 'Sign & complete visit'} <kbd className="border-indigo-400 bg-indigo-500 text-indigo-100">Ctrl+↵</kbd>
                     </button>
                   </div>
                 </footer>
@@ -409,15 +542,21 @@ export function DoctorDesk({ session, onDeskChange }: { session: Session; onDesk
           )}
         </main>
       </div>
+      {externalOpen && record && (
+        <ExternalRecordsDrawer uhid={record.patient.uhid} patientName={record.patient.name} isDoctor={isDoctor}
+          onClose={() => setExternalOpen(false)} onError={report} onDone={done} />
+      )}
     </div>
   );
 }
 
-function WorkspaceTabs({ tab, record, onOpen, locked }: {
+function WorkspaceTabs({ tab, record, onOpen, locked, onOpenExternal }: {
   tab: Tab;
   record: EncounterRecord | null;
   onOpen(tab: Tab): void;
   locked: boolean;
+  /** Opens the External Records drawer (records from other hospitals, ABDM). */
+  onOpenExternal?(): void;
 }) {
   const orders = orderCounts(record?.orders ?? []);
   const notes = (record?.notes ?? []).filter((n) => !n.enteredInError);
@@ -457,6 +596,12 @@ function WorkspaceTabs({ tab, record, onOpen, locked }: {
           {badge(t.id)}
         </button>
       ))}
+      {onOpenExternal && (
+        <button type="button" className="btn-ghost my-auto ml-auto h-6 shrink-0" onClick={onOpenExternal} disabled={locked}
+          title="Records from other hospitals, through ABDM (Alt+6)" aria-keyshortcuts="Alt+6">
+          Other hospitals (ABDM)
+        </button>
+      )}
     </nav>
   );
 }

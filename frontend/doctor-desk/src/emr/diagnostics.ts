@@ -4,7 +4,8 @@
 import type { AnalyteTemplate, NewResultValue, ResultFlag, ResultTemplate } from '../api/types';
 
 /** Which desks a signed-in user can open, by role. */
-export type DeskId = 'doctor' | 'ward' | 'lab' | 'imaging' | 'front' | 'billing' | 'pharmacy' | 'admin' | 'emergency' | 'ot' | 'mis';
+export type DeskId = 'doctor' | 'ward' | 'lab' | 'imaging' | 'front' | 'billing' | 'pharmacy' | 'admin' | 'emergency' | 'ot' | 'mis'
+  | 'teleconsult';
 
 export const DESKS: { id: DeskId; label: string; roles: string[] }[] = [
   { id: 'doctor', label: 'Doctor Desk', roles: ['DOCTOR', 'NURSE'] },
@@ -18,6 +19,8 @@ export const DESKS: { id: DeskId; label: string; roles: string[] }[] = [
   { id: 'emergency', label: 'Casualty', roles: ['DOCTOR', 'NURSE', 'RECEPTIONIST', 'ADMINISTRATOR'] },
   { id: 'ot', label: 'OT', roles: ['DOCTOR', 'NURSE', 'ADMINISTRATOR'] },
   { id: 'mis', label: 'MIS', roles: ['ADMINISTRATOR', 'MRD_OFFICER'] },
+  // Intake by health workers and the tele-desk; doctors take m-Consultations on the Doctor Desk.
+  { id: 'teleconsult', label: 'm-Consultation', roles: ['HEALTH_WORKER', 'RECEPTIONIST', 'NURSE', 'ADMINISTRATOR', 'MRD_OFFICER'] },
 ];
 
 export function desksFor(roles: string[]): DeskId[] {

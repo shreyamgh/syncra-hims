@@ -155,6 +155,6 @@ public class HealthInformationService {
         hiRequest.put("sessionStatus", "ERRORED");
         int code = transactionId == null ? CallbackAck.INVALID_REQUEST : CallbackAck.NOT_FOUND;
         acks.send(AbdmPaths.HEALTH_INFORMATION_ON_REQUEST, requestId,
-                Map.of("hiRequest", hiRequest, "error", CallbackAck.error(code, reason)), transactionId);
+                Map.of("hiRequest", hiRequest, "error", acks.error(code, reason)), transactionId);
     }
 }

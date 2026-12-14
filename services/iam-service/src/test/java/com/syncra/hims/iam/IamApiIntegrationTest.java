@@ -133,6 +133,28 @@ class IamApiIntegrationTest extends IamTestSupport {
     }
 
     @Test
+    void everyRoleTheDatabaseAcceptsCanBeGivenAndSignsIn() throws Exception {
+        // The roles administrators can give are exactly those the database accepts for accounts and staff,
+        // so every desk's role (the health worker's m-Consultation desk included) can be issued.
+        for (String constraint : List.of("user_account_roles_check", "staff_staff_role_check")) {
+            String definition = jdbc.sql("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = :c")
+                    .param("c", constraint).query(String.class).single();
+            java.util.Set<String> accepted = new java.util.TreeSet<>();
+            java.util.regex.Matcher quoted = java.util.regex.Pattern.compile("'([A-Z_]+)'").matcher(definition);
+            while (quoted.find()) {
+                accepted.add(quoted.group(1));
+            }
+            assertThat(accepted).as(constraint).containsExactlyInAnyOrderElementsOf(
+                    com.syncra.hims.iam.account.AdminService.ROLES);
+        }
+        String password = ready("asha.rampur", "HEALTH_WORKER");
+        JsonNode token = body(call("/api/v1/auth/login", Map.of("username", "asha.rampur", "password", password))
+                .andExpect(status().isOk()));
+        Jwt jwt = decoder.decode(token.path("accessToken").asText());
+        assertThat(jwt.getClaimAsStringList("roles")).containsExactly("HEALTH_WORKER");
+    }
+
+    @Test
     void onlyAdministratorsManageAccountsAndDisablingEndsSessions() throws Exception {
         String password = ready("clerk.off", "BILLING_CLERK");
         mvc.perform(get("/api/v1/iam/users").with(as("test.doctor", "DOCTOR"))).andExpect(status().isForbidden());

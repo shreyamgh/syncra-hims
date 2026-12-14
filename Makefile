@@ -2,7 +2,7 @@
 .DEFAULT_GOAL := help
 COMPOSE := docker compose
 
-.PHONY: help env up up-prod down ps logs config test test-gateway test-patient test-iam test-pharmacy test-billing test-abdm test-ai test-web test-db seed-dev seed-demo web-dev token
+.PHONY: help env up up-prod up-tls tls-dev check-prod down ps logs config test test-gateway test-patient test-iam test-pharmacy test-billing test-abdm test-ai test-web test-db seed-dev seed-demo web-dev token
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -15,6 +15,15 @@ up: ## Build and start the stack with dev loopback ports
 
 up-prod: ## Build and start without dev overrides (hospital server)
 	$(COMPOSE) -f docker-compose.yml up -d --build
+
+up-tls: ## Hospital server: start with the HTTPS edge (certificates in infra/tls, see its README)
+	$(COMPOSE) -f docker-compose.yml --profile tls up -d --build
+
+tls-dev: ## Development/pilot certificate for the HTTPS edge: make tls-dev NAMES="hims.hospital.lan 192.168.10.20"
+	./scripts/dev-tls.sh $(NAMES)
+
+check-prod: ## Check a hospital server's configuration (production profile, IAM only, HTTPS, no exposed datastores)
+	python3 scripts/check-production.py
 
 down: ## Stop the stack (volumes are kept)
 	$(COMPOSE) down

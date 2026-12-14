@@ -72,6 +72,11 @@ export function PatientCard({ patient, canEdit, canCollect, pendingLink, onEdit,
           <h2 className="text-[15px] font-semibold">{patient.fullName}</h2>
           <span className="font-mono text-[12px] text-slate-500">{patient.uhid}</span>
           {patient.deceased && <Badge tone="slate">Deceased</Badge>}
+          {patient.provisional && (
+            <Badge tone="amber" title="Registered with minimal details for m-Consultation: check and complete the details, then save">
+              Provisional: complete the details
+            </Badge>
+          )}
         </div>
         <p className="text-[12px] text-slate-600">
           {patient.ageYears ?? '?'} y{patient.dobEstimated ? ' (estimated)' : ''} / {patient.gender}

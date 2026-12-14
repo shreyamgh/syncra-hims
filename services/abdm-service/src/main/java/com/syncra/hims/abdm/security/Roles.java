@@ -23,6 +23,9 @@ public final class Roles {
     /** Ask a patient's consent for, and read, their records held by other facilities (care management). */
     public static final String EXTERNAL_RECORDS = "hasRole('DOCTOR')";
 
+    /** Go-live configuration, such as the ABDM sandbox checklist. */
+    public static final String ADMINISTRATION = "hasRole('ADMINISTRATOR')";
+
     private Roles() {
     }
 }

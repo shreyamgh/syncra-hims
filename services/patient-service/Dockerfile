@@ -15,7 +15,7 @@ COPY services/patient-service/pom.xml services/patient-service/pom.xml
 RUN --mount=type=cache,target=/root/.m2 mvn -B -q -f services/patient-service/pom.xml dependency:go-offline
 COPY services/patient-service/src services/patient-service/src
 RUN --mount=type=cache,target=/root/.m2 mvn -B -q -f services/patient-service/pom.xml -DskipTests package \
- && java -Djarmode=layertools -jar services/patient-service/target/app.jar extract --destination /layers
+ && java -Djarmode=tools -jar services/patient-service/target/app.jar extract --layers --launcher --destination /layers
 
 FROM eclipse-temurin:21-jre-alpine AS runtime
 LABEL org.opencontainers.image.title="syncra-patient-service" \

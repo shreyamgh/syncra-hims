@@ -119,7 +119,7 @@ public class DataTransferWorker {
         body.put("hiRequest", Map.of("transactionId", request.transactionId().toString(),
                 "sessionStatus", rejection == null ? "ACKNOWLEDGED" : "ERRORED"));
         if (rejection != null) {
-            body.put("error", CallbackAck.error(CallbackAck.INVALID_REQUEST, rejection));
+            body.put("error", acks.error(CallbackAck.INVALID_REQUEST, rejection));
         }
         return acks.send(AbdmPaths.HEALTH_INFORMATION_ON_REQUEST, request.gatewayRequestId(), body,
                 request.transactionId());
@@ -207,7 +207,7 @@ public class DataTransferWorker {
                 List<Map<String, String>> content = slice.stream().map(e -> Map.of(
                         "content", e.encrypted(),
                         "media", "application/fhir+json",
-                        "checksum", e.document().md5(),
+                        "checksum", acks.checksum(e.document().json()),
                         "careContextReference", e.careContext().referenceNumber())).toList();
                 Map<String, Object> body = new LinkedHashMap<>();
                 body.put("pageNumber", page + 1);

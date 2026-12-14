@@ -176,6 +176,7 @@ final class FhirDocument {
             case "IPD" -> new Coding(Codes.ACT_CODE, "IMP", "inpatient encounter");
             case "EMERGENCY" -> new Coding(Codes.ACT_CODE, "EMER", "emergency");
             case "DAYCARE" -> new Coding(Codes.ACT_CODE, "SS", "short stay");
+            case "TELE" -> new Coding(Codes.ACT_CODE, "VR", "virtual");
             default -> new Coding(Codes.ACT_CODE, "AMB", "ambulatory");
         });
         encounter.addType(new CodeableConcept().setText(e.departmentName()));

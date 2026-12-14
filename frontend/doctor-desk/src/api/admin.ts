@@ -2,7 +2,7 @@
 import { api } from './http';
 
 export const ROLES = ['DOCTOR', 'NURSE', 'RECEPTIONIST', 'BILLING_CLERK', 'PHARMACIST', 'LAB_TECHNICIAN', 'RADIOGRAPHER',
-  'RADIOLOGIST', 'MRD_OFFICER', 'ADMINISTRATOR'] as const;
+  'RADIOLOGIST', 'MRD_OFFICER', 'ADMINISTRATOR', 'HEALTH_WORKER'] as const;
 export type Role = (typeof ROLES)[number];
 
 export interface Account {

@@ -79,6 +79,12 @@ DECLARE
     v_erv      emergency.visit%ROWTYPE;
     v_mlc      emergency.mlc%ROWTYPE;
     v_p3       patient.patient%ROWTYPE;
+    v_hw       uuid;
+    v_tc       teleconsult.request%ROWTYPE;
+    v_e7       uuid;
+    v_drug_x   uuid;
+    v_rx_tc    uuid;
+    v_doc      uuid;
 BEGIN
     ---------------------------------------------------------------- reference data
     SELECT count(*) INTO v_count FROM ipd.bed WHERE is_active;
@@ -1357,6 +1363,156 @@ BEGIN
         RAISE NOTICE 'PASS  an unidentified record merges once, into an active patient';
     END;
 
+    ---------------------------------------------------------------- m-Consultation (teleconsultation)
+    INSERT INTO core.staff (employee_code, full_name, staff_role) VALUES ('SMOKE-H1', 'ASHA Smoke', 'HEALTH_WORKER')
+    RETURNING id INTO v_hw;
+    INSERT INTO clinical.encounter (patient_id, encounter_type, department_id, status)
+    VALUES (v_p2.id, 'TELE', v_gmed, 'PLANNED') RETURNING id INTO v_e7;
+    BEGIN
+        INSERT INTO teleconsult.request (patient_id, encounter_id, department_id, source, requested_by, contact_mobile,
+                                         chief_complaint, severity)
+        VALUES (v_p2.id, v_e7, v_gmed, 'HEALTH_WORKER', v_hw, '9876501234', 'Fever and cough for 3 days', 'ROUTINE');
+        RAISE EXCEPTION 'FAIL: health-worker request without its centre';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    INSERT INTO teleconsult.request (patient_id, encounter_id, department_id, source, centre_name, requested_by,
+                                     contact_mobile, chief_complaint, symptom_days, severity, created_by)
+    VALUES (v_p2.id, v_e7, v_gmed, 'HEALTH_WORKER', 'HWC Rampur', v_hw, '9876501234', 'Fever and cough, now breathless', 3,
+            'ROUTINE', 'smoke') RETURNING * INTO v_tc;
+    ASSERT v_tc.request_number ~ '^TCR/[0-9]{2}-[0-9]{2}/[0-9]{6}$', 'TCR number ' || v_tc.request_number;
+    ASSERT v_tc.video_room ~ '^[0-9a-f]{32}$', 'video room ' || v_tc.video_room;
+    INSERT INTO teleconsult.screening_answer (request_id, question_code, answer) VALUES (v_tc.id, 'FEVER', true);
+    BEGIN
+        INSERT INTO teleconsult.screening_answer (request_id, question_code, answer) VALUES (v_tc.id, 'BREATHLESS', true);
+        RAISE EXCEPTION 'FAIL: red-flag answer accepted on a ROUTINE request';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    UPDATE teleconsult.request SET severity = 'URGENT', updated_by = 'smoke' WHERE id = v_tc.id;
+    INSERT INTO teleconsult.screening_answer (request_id, question_code, answer) VALUES (v_tc.id, 'BREATHLESS', true);
+    ASSERT (SELECT red_flags FROM teleconsult.request WHERE id = v_tc.id) = 1, 'red flag not counted';
+    BEGIN
+        UPDATE teleconsult.request SET severity = 'ROUTINE' WHERE id = v_tc.id;
+        RAISE EXCEPTION 'FAIL: red-flag request downgraded to ROUTINE';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    BEGIN
+        UPDATE teleconsult.screening_answer SET answer = false WHERE request_id = v_tc.id AND question_code = 'BREATHLESS';
+        RAISE EXCEPTION 'FAIL: screening answer changed';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        NULL;
+    END;
+    BEGIN
+        UPDATE teleconsult.request SET chief_complaint = 'Something else' WHERE id = v_tc.id;
+        RAISE EXCEPTION 'FAIL: intake rewritten';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    BEGIN
+        INSERT INTO clinical.encounter (patient_id, encounter_type, department_id, status)
+        VALUES (v_p2.id, 'TELE', v_gmed, 'PLANNED') RETURNING id INTO v_tmp;
+        INSERT INTO teleconsult.request (patient_id, encounter_id, department_id, source, requested_by, contact_mobile,
+                                         chief_complaint, severity)
+        VALUES (v_p2.id, v_tmp, v_gmed, 'PATIENT', v_hw, '9876501234', 'A second request', 'ROUTINE');
+        RAISE EXCEPTION 'FAIL: second open request for the same patient';
+    EXCEPTION WHEN unique_violation THEN
+        NULL;
+    END;
+    BEGIN
+        INSERT INTO teleconsult.signal (request_id, sender, kind, payload) VALUES (v_tc.id, 'DOCTOR', 'offer', '{}');
+        RAISE EXCEPTION 'FAIL: video signalling before the call';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    BEGIN
+        UPDATE teleconsult.request SET status = 'IN_CALL', doctor_id = v_nurse, started_at = now() WHERE id = v_tc.id;
+        RAISE EXCEPTION 'FAIL: a nurse took the consultation';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    UPDATE teleconsult.request SET status = 'IN_CALL', doctor_id = v_doctor, started_at = now(), updated_by = 'smoke'
+    WHERE id = v_tc.id;
+    UPDATE clinical.encounter SET status = 'IN_PROGRESS', attending_doctor_id = v_doctor WHERE id = v_e7;
+    INSERT INTO teleconsult.signal (request_id, sender, kind, payload) VALUES (v_tc.id, 'DOCTOR', 'offer', '{"sdp":"v=0"}');
+    BEGIN
+        UPDATE teleconsult.request SET status = 'COMPLETED', outcome = 'PRESCRIBED', ended_at = now() WHERE id = v_tc.id;
+        RAISE EXCEPTION 'FAIL: completed as prescribed without a signed prescription';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    INSERT INTO pharmacy.drug (code, brand_name, dosage_form, schedule) VALUES ('SMK-X1', 'Smoke Schedule X', 'TABLET', 'X')
+    RETURNING id INTO v_drug_x;
+    INSERT INTO clinical.prescription (encounter_id, patient_id, prescribed_by) VALUES (v_e7, v_p2.id, v_doctor)
+    RETURNING id INTO v_rx_tc;
+    BEGIN
+        INSERT INTO clinical.prescription_item (prescription_id, line_no, drug_id, drug_text)
+        VALUES (v_rx_tc, 1, v_drug_x, 'Smoke Schedule X');
+        RAISE EXCEPTION 'FAIL: Schedule X prescribed by teleconsultation';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    INSERT INTO clinical.prescription_item (prescription_id, line_no, drug_text, dose, frequency, duration_days)
+    VALUES (v_rx_tc, 1, 'Paracetamol 650 mg', '1 tab', 'TDS', 3);
+    BEGIN
+        INSERT INTO clinical.encounter_document (encounter_id, patient_id, document_type, source_id, title, media_type,
+                                                 content, sha256, created_by)
+        VALUES (v_e7, v_p2.id, 'PRESCRIPTION', v_rx_tc, 'Prescription', 'application/pdf', '\x255044462d312e370a'::bytea,
+                encode(sha256('\x255044462d312e370a'::bytea), 'hex'), 'smoke');
+        RAISE EXCEPTION 'FAIL: a draft prescription archived';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    UPDATE clinical.prescription SET status = 'ISSUED', issued_at = now() WHERE id = v_rx_tc;
+    BEGIN
+        INSERT INTO clinical.encounter_document (encounter_id, patient_id, document_type, source_id, title, media_type,
+                                                 content, sha256, created_by)
+        VALUES (v_e7, v_p2.id, 'PRESCRIPTION', v_rx_tc, 'Prescription', 'application/pdf', '\x255044462d312e370a'::bytea,
+                repeat('0', 64), 'smoke');
+        RAISE EXCEPTION 'FAIL: archived with a wrong checksum';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    BEGIN
+        INSERT INTO clinical.encounter_document (encounter_id, patient_id, document_type, source_id, title, media_type,
+                                                 content, sha256, created_by)
+        VALUES (v_e7, v_p2.id, 'PRESCRIPTION', v_rx_tc, 'Prescription', 'application/pdf', '\x68656c6c6f'::bytea,
+                encode(sha256('\x68656c6c6f'::bytea), 'hex'), 'smoke');
+        RAISE EXCEPTION 'FAIL: a file that is not a PDF archived';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    INSERT INTO clinical.encounter_document (encounter_id, patient_id, document_type, source_id, title, media_type,
+                                             content, sha256, created_by)
+    VALUES (v_e7, v_p2.id, 'PRESCRIPTION', v_rx_tc, 'Prescription', 'application/pdf', '\x255044462d312e370a'::bytea,
+            encode(sha256('\x255044462d312e370a'::bytea), 'hex'), 'smoke') RETURNING id INTO v_doc;
+    BEGIN
+        UPDATE clinical.encounter_document SET title = 'Changed' WHERE id = v_doc;
+        RAISE EXCEPTION 'FAIL: an archived document changed';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        NULL;
+    END;
+    UPDATE teleconsult.request SET status = 'COMPLETED', outcome = 'PRESCRIBED', ended_at = now(), updated_by = 'smoke'
+    WHERE id = v_tc.id;
+    ASSERT NOT EXISTS (SELECT 1 FROM teleconsult.signal WHERE request_id = v_tc.id), 'signalling not purged at the end';
+    BEGIN
+        UPDATE teleconsult.request SET outcome_note = 'Later note' WHERE id = v_tc.id;
+        RAISE EXCEPTION 'FAIL: a completed m-Consultation changed';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        NULL;
+    END;
+    BEGIN
+        DELETE FROM teleconsult.request WHERE id = v_tc.id;
+        RAISE EXCEPTION 'FAIL: an m-Consultation deleted';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        NULL;
+    END;
+    ASSERT (SELECT count(*) FROM mis.v_teleconsult WHERE has_red_flag AND outcome = 'PRESCRIBED' AND wait_minutes >= 0) >= 1,
+        'm-Consultation missing from MIS';
+    RAISE NOTICE 'PASS  m-Consultation: red flags rule out ROUTINE, one open request, doctors only, intake fixed, no Schedule X';
+    RAISE NOTICE 'PASS  the signed prescription is archived once as a checksummed PDF; signalling is purged at the end';
+
     ---------------------------------------------------------------- MIS views
     PERFORM count(*) FROM mis.v_opd_visit;
     PERFORM count(*) FROM mis.v_bed_stay;
@@ -1365,6 +1521,7 @@ BEGIN
     PERFORM count(*) FROM mis.v_claim;
     PERFORM count(*) FROM mis.v_critical_result;
     PERFORM count(*) FROM mis.v_emergency_visit;
+    PERFORM count(*) FROM mis.v_teleconsult;
     ASSERT (SELECT sum(beds) FROM mis.v_ward_beds) = 50, 'MIS ward beds do not add up to 50';
     INSERT INTO clinical.diagnosis (encounter_id, icd10_code, description, diagnosis_type, diagnosed_by)
     VALUES (v_e5, 'A90', 'Dengue fever', 'PROVISIONAL', 'smoke');

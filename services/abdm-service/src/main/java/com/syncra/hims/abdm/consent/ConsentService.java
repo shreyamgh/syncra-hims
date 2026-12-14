@@ -84,7 +84,7 @@ public class ConsentService {
         if (error == null) {
             body.put("acknowledgement", Map.of("status", "OK", "consentId", consentId.toString()));
         } else {
-            body.put("error", CallbackAck.error(CallbackAck.INVALID_REQUEST, error));
+            body.put("error", acks.error(CallbackAck.INVALID_REQUEST, error));
         }
         acks.send(AbdmPaths.CONSENT_ON_NOTIFY, requestId, body, null);
     }

@@ -81,6 +81,18 @@ public final class Roles {
     /** Reading the MLC register (police requests go through the hospital administration). */
     public static final String MLC_VIEW = "hasAnyRole('DOCTOR','NURSE','ADMINISTRATOR','MRD_OFFICER')";
 
+    /** m-Consultation intake: health workers at outreach centres and the hospital's tele-desk. */
+    public static final String TELE_INTAKE = "hasAnyRole('HEALTH_WORKER','RECEPTIONIST','NURSE')";
+    /** m-Consultation requests and their archived prescriptions (a health worker sees their own). */
+    public static final String TELE_VIEW =
+            "hasAnyRole('HEALTH_WORKER','RECEPTIONIST','NURSE','DOCTOR','ADMINISTRATOR','MRD_OFFICER')";
+    /** Withdrawing a request: its side, the tele-desk, the doctor in the call, administrators. */
+    public static final String TELE_CANCEL = "hasAnyRole('HEALTH_WORKER','RECEPTIONIST','NURSE','DOCTOR','ADMINISTRATOR')";
+    /** Taking, releasing and completing teleconsultations: doctors. */
+    public static final String TELE_DOCTOR = "hasRole('DOCTOR')";
+    /** The video call: the doctor and whoever is with the patient. */
+    public static final String TELE_VIDEO = "hasAnyRole('DOCTOR','HEALTH_WORKER','RECEPTIONIST','NURSE')";
+
     /** MIS dashboards: aggregates only. */
     public static final String MIS = "hasAnyRole('ADMINISTRATOR','MRD_OFFICER')";
 

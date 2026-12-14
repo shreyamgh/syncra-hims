@@ -51,6 +51,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 public class CareContextService {
 
+    private final com.syncra.hims.abdm.sandbox.SandboxSettings sandbox;
+
     private static final Logger log = LoggerFactory.getLogger(CareContextService.class);
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH);
 
@@ -69,7 +71,9 @@ public class CareContextService {
     public CareContextService(AbdmProperties properties, HealthRecords records, CareContextRepository careContexts,
                               PatientDirectory patients,
                               LinkTokenStore tokens, AbdmClient abdm, GatewayMessageLog messages, AbdmTasks tasks,
-                              AuditService audit, HospitalTime time, PlatformTransactionManager transactionManager) {
+                              AuditService audit, HospitalTime time, PlatformTransactionManager transactionManager,
+                              com.syncra.hims.abdm.sandbox.SandboxSettings sandbox) {
+        this.sandbox = sandbox;
         this.properties = properties;
         this.records = records;
         this.careContexts = careContexts;
@@ -134,7 +138,7 @@ public class CareContextService {
         PatientDirectory.Patient patient = patients.find(patientId).orElseThrow();
         Map<String, Object> body = new LinkedHashMap<>();
         if (patient.abhaNumber() != null) {
-            body.put("abhaNumber", AbhaNumbers.hyphenated(patient.abhaNumber()));
+            body.put("abhaNumber", sandbox.abhaNumber(patient.abhaNumber()));
         }
         if (patient.abhaAddress() != null) {
             body.put("abhaAddress", patient.abhaAddress());
@@ -184,7 +188,7 @@ public class CareContextService {
         PatientDirectory.Patient patient = patients.find(patientId).orElseThrow();
         Map<String, Object> body = new LinkedHashMap<>();
         if (patient.abhaNumber() != null) {
-            body.put("abhaNumber", AbhaNumbers.hyphenated(patient.abhaNumber()));
+            body.put("abhaNumber", sandbox.abhaNumber(patient.abhaNumber()));
         }
         if (patient.abhaAddress() != null) {
             body.put("abhaAddress", patient.abhaAddress());
@@ -241,7 +245,11 @@ public class CareContextService {
             return "Inpatient stay " + record.admission().admissionNumber() + " — " + e.departmentName() + " — "
                     + date(record.admission().admittedAt()) + (end == null ? "" : " to " + date(end));
         }
-        String kind = "EMERGENCY".equals(e.type()) ? "Emergency visit" : "OP consultation";
+        String kind = switch (e.type()) {
+            case "EMERGENCY" -> "Emergency visit";
+            case "TELE" -> "Teleconsultation";
+            default -> "OP consultation";
+        };
         return kind + " — " + e.departmentName() + " — " + date(e.startedAt());
     }
 

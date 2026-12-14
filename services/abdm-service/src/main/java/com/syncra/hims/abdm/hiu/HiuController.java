@@ -30,7 +30,8 @@ import org.springframework.web.bind.annotation.RestController;
  * Records from other hospitals, for the treating doctor (ABDM HIU):
  *
  * <pre>
- * POST /api/v1/abdm/hiu/consent-requests                     ask the patient's consent (in their ABHA app)
+ * POST /api/v1/abdm/hiu/consent-requests                     ask the patient's consent (in their ABHA app);
+ *      /api/v1/abdm/hiu/consents                             the same (alias)
  * GET  /api/v1/abdm/hiu/patients/{uhid}/consent-requests     requests, the HIPs that answered, transfers
  * GET  /api/v1/abdm/hiu/patients/{uhid}/records              records received (until their erase time)
  * GET  /api/v1/abdm/hiu/records/{id}                         one record, summarised for reading (audited)
@@ -62,7 +63,7 @@ public class HiuController {
         this.time = time;
     }
 
-    @PostMapping("/consent-requests")
+    @PostMapping({"/consent-requests", "/consents"})
     @PreAuthorize(Roles.EXTERNAL_RECORDS)
     @ResponseStatus(HttpStatus.ACCEPTED)
     public HiuService.ConsentView requestConsent(@Valid @RequestBody ConsentRequestBody body) {

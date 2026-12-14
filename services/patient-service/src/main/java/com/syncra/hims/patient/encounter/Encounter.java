@@ -26,7 +26,7 @@ import java.util.UUID;
 @Table(schema = "clinical", name = "encounter")
 public class Encounter extends AuditedEntity {
 
-    public enum Type { OPD, IPD, EMERGENCY, DAYCARE }
+    public enum Type { OPD, IPD, EMERGENCY, DAYCARE, TELE }
 
     public enum Status { PLANNED, ARRIVED, IN_PROGRESS, FINISHED, CANCELLED }
 

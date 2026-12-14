@@ -63,11 +63,17 @@ export interface ExternalRecord {
   recordDate?: string;
   receivedAt: string;
   eraseAt: string;
+  /** FHIR R4 validation on receipt (HAPI); absent for records received before validation existed. */
+  validationErrors?: number;
+  validationWarnings?: number;
 }
+
+export interface ValidationIssue { severity: 'FATAL' | 'ERROR' | 'WARNING'; location?: string; message: string }
 
 export interface ExternalRecordDetail {
   record: ExternalRecord;
   summary: { title: string; date?: string; author?: string; custodian?: string; sections: { title: string; lines: string[] }[] };
+  validationIssues?: ValidationIssue[];
 }
 
 export interface ConsentAsk {

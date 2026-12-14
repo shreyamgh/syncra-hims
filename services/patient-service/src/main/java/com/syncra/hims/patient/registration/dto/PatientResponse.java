@@ -39,6 +39,7 @@ public record PatientResponse(
         boolean confidential,
         boolean deceased,
         Instant deceasedAt,
+        boolean provisional,
         Instant registeredAt,
         long version) {
 
@@ -53,6 +54,6 @@ public record PatientResponse(
                 AbhaNumber.format(d.abhaNumber()), d.abhaAddress(), p.getAbhaVerifiedAt() != null,
                 new PatientRequest.EmergencyContact(d.emergencyContactName(), d.emergencyContactMobile()),
                 p.getRegistrationSource(), d.confidential(), p.isDeceased(), p.getDeceasedAt(),
-                p.getCreatedAt(), p.getVersion());
+                p.isProvisional(), p.getCreatedAt(), p.getVersion());
     }
 }

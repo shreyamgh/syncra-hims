@@ -113,8 +113,18 @@ public record EncounterRecord(
      * @param referenceRange the range the value was flagged against, e.g. "3.5-5.1", "< 40"
      * @param loincCode      the parameter's LOINC code, when the parameter is in the test's template
      */
+    /**
+     * One reported lab parameter. {@code refLow}/{@code refHigh}: the interval applied to this
+     * patient when one was (else only the {@code referenceRange} text, if any, is known).
+     */
     public record ResultValue(String code, String name, BigDecimal value, String text, String unit,
-                              String referenceRange, String flag, String loincCode, String loincDisplay) {
+                              String referenceRange, String flag, String loincCode, String loincDisplay,
+                              BigDecimal refLow, BigDecimal refHigh) {
+
+        public ResultValue(String code, String name, BigDecimal value, String text, String unit, String referenceRange,
+                           String flag, String loincCode, String loincDisplay) {
+            this(code, name, value, text, unit, referenceRange, flag, loincCode, loincDisplay, null, null);
+        }
     }
 
     /**

@@ -821,7 +821,9 @@ public class HealthRecordBuilder {
         } else {
             observation.setValue(new StringType(v.text()));
         }
-        Range range = range(v.referenceRange());
+        // The interval applied to this patient when it was stored; otherwise what the printed range says.
+        Range range = v.refLow() != null || v.refHigh() != null ? new Range(v.refLow(), v.refHigh())
+                : range(v.referenceRange());
         if (range != null || (v.referenceRange() != null && !v.referenceRange().isBlank())) {
             Observation.ObservationReferenceRangeComponent ref = observation.addReferenceRange();
             if (range != null && range.low() != null) {

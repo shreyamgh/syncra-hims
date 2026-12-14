@@ -5,6 +5,7 @@ import type { Session } from '../../auth/session';
 import type { DeskId } from '../../emr/diagnostics';
 import { DeskHeader, type Notice } from '../DeskHeader';
 import { PAYMENT_MODES } from '../front/PatientsPanel';
+import { ReadinessBanner } from '../ReadinessBanner';
 import { IndentsPanel } from '../ward/IndentsPanel';
 import { Badge, label, when } from '../ui';
 
@@ -53,6 +54,7 @@ export function PharmacyDesk({ session, onDeskChange }: { session: Session; onDe
           </button>
         ))}
       </nav>
+      <ReadinessBanner item="cdss" />
       <div className="min-h-0 flex-1 overflow-y-auto">
         {tab === 'counter' && <Counter drugs={drugs} onError={report} onDone={(t) => { done(t); void loadDrugs(); }} />}
         {tab === 'indents' && (

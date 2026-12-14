@@ -9,7 +9,9 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -22,6 +24,24 @@ public class OrderRepository {
     /** One measured value; {@code flag} H high, L low, N normal, A abnormal, C critical. */
     public record ResultValue(String code, String name, BigDecimal value, String text, String unit,
                               String referenceRange, String flag) {
+
+        public boolean hasValue() {
+            return value != null || (text != null && !text.isBlank());
+        }
+    }
+
+    /**
+     * A value as stored, one row of {@code clinical.lab_observation}: the parameter it measures,
+     * the interval applied to this patient (null when none applied), and how the flag was set
+     * ({@code RANGE} computed, {@code RAISED} above the computed one, {@code MANUAL} by hand).
+     */
+    public record Observation(UUID analyteId, String code, String name, BigDecimal value, String text, String unit,
+                              BigDecimal refLow, BigDecimal refHigh, String referenceRange, String flag,
+                              String flagSource) {
+
+        public ResultValue view() {
+            return new ResultValue(code, name, value, text, unit, referenceRange, flag);
+        }
     }
 
     public record Order(UUID id, UUID encounterId, UUID patientId, String uhid, String patientName, String serviceCode,
@@ -41,7 +61,12 @@ public class OrderRepository {
     private static final String SELECT = """
             SELECT o.id, o.encounter_id, o.patient_id, p.uhid, p.full_name, s.code, s.name, o.order_type, o.status,
                    o.priority, o.clinical_indication, o.accession_number, ob.full_name AS ordered_by, o.ordered_at,
-                   o.sample_collected_at, o.completed_at, o.result_summary, o.result_values,
+                   o.sample_collected_at, o.completed_at, o.result_summary,
+                   (SELECT jsonb_agg(jsonb_build_object('code', lo.code, 'name', lo.name,
+                                                        'value', trim_scale(lo.value_numeric), 'text', lo.value_text,
+                                                        'unit', lo.unit, 'referenceRange', lo.reference_range,
+                                                        'flag', lo.flag) ORDER BY lo.seq)
+                    FROM clinical.lab_observation lo WHERE lo.service_order_id = o.id) AS result_values,
                    rb.full_name AS reported_by, o.cancelled_reason,
                    (SELECT st.study_instance_uid FROM imaging.study st WHERE st.service_order_id = o.id
                     ORDER BY st.received_at DESC LIMIT 1) AS study_uid
@@ -139,6 +164,17 @@ public class OrderRepository {
                         rs.getBigDecimal("critical_low"), rs.getBigDecimal("critical_high"))).list();
     }
 
+    /** The ids of a lab test's parameters, by code. */
+    public Map<String, UUID> analyteIds(String serviceCode) {
+        Map<String, UUID> ids = new HashMap<>();
+        jdbc.sql("""
+                SELECT a.code, a.id FROM clinical.lab_analyte a JOIN billing.service s ON s.id = a.service_id
+                WHERE s.code = :code
+                """).param("code", serviceCode)
+                .query((rs, n) -> ids.put(rs.getString("code"), rs.getObject("id", UUID.class))).list();
+        return ids;
+    }
+
     /** Sex and date of birth, which select the reference interval. */
     public record PatientFacts(String sex, LocalDate dateOfBirth) {
     }
@@ -169,14 +205,37 @@ public class OrderRepository {
                 """).param("at", Timestamp.from(at)).param("id", id).update();
     }
 
-    public void report(UUID id, String summary, List<ResultValue> values, UUID reportedBy, Instant at) {
+    /**
+     * Reports an order: each value becomes a row of {@code clinical.lab_observation} (in the order
+     * given), then the order is closed with its summary. The database accepts the values only
+     * while the order is open, so a reported result can never be changed.
+     */
+    public void report(UUID id, UUID patientId, String summary, List<Observation> values, Instant observedAt,
+                       UUID reportedBy, Instant at) {
+        short seq = 1;
+        for (Observation v : values) {
+            jdbc.sql("""
+                    INSERT INTO clinical.lab_observation
+                        (service_order_id, patient_id, seq, analyte_id, code, name, value_numeric, value_text, unit,
+                         ref_low, ref_high, reference_range, flag, flag_source, observed_at, reported_by, reported_at)
+                    VALUES (:order, :patient, :seq, :analyte, :code, :name, :value, :text, :unit, :low, :high, :range,
+                            :flag, :source, :observed, :by, :at)
+                    """)
+                    .param("order", id).param("patient", patientId).param("seq", seq++).param("analyte", v.analyteId())
+                    .param("code", v.code()).param("name", v.name()).param("value", v.value())
+                    .param("text", v.text() == null || v.text().isBlank() ? null : v.text().trim())
+                    .param("unit", v.unit()).param("low", v.refLow()).param("high", v.refHigh())
+                    .param("range", v.referenceRange()).param("flag", v.flag()).param("source", v.flagSource())
+                    .param("observed", observedAt == null ? null : Timestamp.from(observedAt))
+                    .param("by", reportedBy).param("at", Timestamp.from(at)).update();
+        }
         jdbc.sql("""
                 UPDATE clinical.service_order
-                SET status = 'REPORTED', result_summary = :summary, result_values = CAST(:values AS jsonb),
-                    reported_by = :by, completed_at = COALESCE(completed_at, :at), version = version + 1
+                SET status = 'REPORTED', result_summary = :summary, reported_by = :by,
+                    completed_at = COALESCE(completed_at, :at), version = version + 1
                 WHERE id = :id
-                """).param("summary", summary).param("values", values == null || values.isEmpty() ? null : write(values))
-                .param("by", reportedBy).param("at", Timestamp.from(at)).param("id", id).update();
+                """).param("summary", summary).param("by", reportedBy).param("at", Timestamp.from(at))
+                .param("id", id).update();
     }
 
     /**
@@ -185,11 +244,12 @@ public class OrderRepository {
      */
     public Optional<Creatinine> latestCreatinine(UUID patientId, Instant since) {
         return jdbc.sql("""
-                SELECT (v->>'value')::numeric AS value, lower(COALESCE(v->>'unit', 'mg/dl')) AS unit, o.completed_at
-                FROM clinical.service_order o, jsonb_array_elements(o.result_values) v
-                WHERE o.patient_id = :p AND o.status = 'REPORTED' AND o.completed_at >= :since
-                  AND (upper(v->>'code') IN ('CREAT', 'CREATININE', 'SCR') OR v->>'name' ILIKE '%creatinine%')
-                  AND jsonb_typeof(v->'value') = 'number'
+                SELECT lo.value_numeric AS value, lower(COALESCE(lo.unit, 'mg/dl')) AS unit, o.completed_at
+                FROM clinical.lab_observation lo
+                JOIN clinical.service_order o ON o.id = lo.service_order_id
+                WHERE lo.patient_id = :p AND o.status = 'REPORTED' AND o.completed_at >= :since
+                  AND (upper(lo.code) IN ('CREAT', 'CREATININE', 'SCR') OR lo.name ILIKE '%creatinine%')
+                  AND lo.value_numeric IS NOT NULL
                 ORDER BY o.completed_at DESC LIMIT 1
                 """).param("p", patientId).param("since", Timestamp.from(since))
                 .query((rs, n) -> {
@@ -199,14 +259,6 @@ public class OrderRepository {
                             java.math.RoundingMode.HALF_UP) : value;
                     return new Creatinine(mg, rs.getTimestamp("completed_at").toInstant());
                 }).optional();
-    }
-
-    private String write(List<ResultValue> values) {
-        try {
-            return json.writeValueAsString(values);
-        } catch (JsonProcessingException e) {
-            throw new IllegalArgumentException("Unserialisable result values", e);
-        }
     }
 
     private Order map(ResultSet rs, int row) throws SQLException {

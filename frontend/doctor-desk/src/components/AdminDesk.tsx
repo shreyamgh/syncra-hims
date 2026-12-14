@@ -3,10 +3,21 @@ import { type Account, type Issued, ROLES, type Role, type StaffMember, admin, s
 import type { Session } from '../auth/session';
 import type { DeskId } from '../emr/diagnostics';
 import { DeskHeader, type Notice } from './DeskHeader';
+import { ReadinessPanel } from './ReadinessPanel';
 import { Badge, label, when } from './ui';
 
-/** Administration: staff accounts (create, reset password, disable, unlock, roles). */
+type Tab = 'accounts' | 'readiness';
+const TABS: { id: Tab; label: string }[] = [
+  { id: 'accounts', label: 'Accounts' },
+  { id: 'readiness', label: 'Go-live readiness' },
+];
+
+/**
+ * Administration: staff accounts (create, reset password, disable, unlock, roles), and the
+ * go-live sign-off of the clinical knowledge the system relies on (Alt+1, Alt+2).
+ */
 export function AdminDesk({ session, onDeskChange }: { session: Session; onDeskChange?(desk: DeskId): void }) {
+  const [tab, setTab] = useState<Tab>('accounts');
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [issued, setIssued] = useState<Issued | null>(null);
@@ -14,6 +25,18 @@ export function AdminDesk({ session, onDeskChange }: { session: Session; onDeskC
   const [notice, setNotice] = useState<Notice | null>(null);
   const [busy, setBusy] = useState(false);
   const report = useCallback((e: unknown) => setNotice({ kind: 'error', text: e instanceof Error ? e.message : 'Something went wrong' }), []);
+  const done = useCallback((text: string) => setNotice({ kind: 'ok', text }), []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const i = e.altKey ? ['Digit1', 'Digit2'].indexOf(e.code) : -1;
+      if (i >= 0) {
+        e.preventDefault();
+        setTab(TABS[i]!.id);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -46,7 +69,20 @@ export function AdminDesk({ session, onDeskChange }: { session: Session; onDeskC
   return (
     <div className="flex h-full flex-col">
       <DeskHeader session={session} desk="admin" onDeskChange={onDeskChange} notice={notice} />
-      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_minmax(0,26rem)]">
+      <nav role="tablist" aria-label="Administration" className="flex shrink-0 gap-1 border-b border-slate-200 bg-white px-2">
+        {TABS.map((t, i) => (
+          <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} title={`${t.label} (Alt+${i + 1})`} onClick={() => setTab(t.id)}
+            className={`-mb-px h-8 whitespace-nowrap border-b-2 px-2 text-[12px] font-medium ${tab === t.id ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-600 hover:text-slate-900'}`}>
+            {t.label}
+          </button>
+        ))}
+      </nav>
+      {tab === 'readiness' && (
+        <div role="tabpanel" aria-label="readiness" className="min-h-0 flex-1 overflow-y-auto bg-slate-50">
+          <ReadinessPanel canSignOff onError={report} onDone={done} />
+        </div>
+      )}
+      <div role="tabpanel" aria-label="accounts" className={tab === 'accounts' ? 'grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_minmax(0,26rem)]' : 'hidden'}>
         <section aria-label="Accounts" className="min-h-0 overflow-y-auto border-r border-slate-200 bg-white">
           <table className="w-full border-collapse text-[12px]" aria-label="Staff accounts">
             <thead className="sticky top-0 bg-white">

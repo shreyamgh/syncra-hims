@@ -472,6 +472,28 @@ class ResultValue {
   +String referenceRange
   +Flag flag
 }
+class LabObservation {
+  <<insert-only>>
+  +int seq
+  +String code
+  +decimal valueNumeric
+  +String valueText
+  +String unit
+  +decimal refLow
+  +decimal refHigh
+  +Flag flag
+  +String flagSource
+  +Instant observedAt
+}
+class LabRangeSignOff {
+  <<append-only>>
+  +String fingerprint
+  +int parameters
+  +String signatoryName
+  +String signatoryDesignation
+  +String authorityReference
+  +Instant recordedAt
+}
 class CriticalResult {
   +List~ResultValue~ criticalValues
   +Instant reportedAt
@@ -529,8 +551,10 @@ class ReportStatus {
 Encounter "1" *-- "0..*" ServiceOrder
 ServiceOrder "0..*" --> "1" Service
 Service "1" *-- "0..*" LabAnalyte : parameters
-ServiceOrder "1" *-- "0..*" ResultValue : result_values
-ResultValue ..> LabAnalyte : by code
+ServiceOrder "1" *-- "0..*" LabObservation : lab_observation
+LabObservation "0..*" --> "0..1" LabAnalyte : parameter
+LabObservation ..> ResultValue : read as
+LabRangeSignOff ..> LabAnalyte : fingerprint of every active range
 ServiceOrder "1" -- "0..1" CriticalResult
 CriticalResult "0..*" --> "1" Patient
 ImagingStudy "0..*" --> "0..1" ServiceOrder : matched by accession

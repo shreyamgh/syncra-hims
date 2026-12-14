@@ -13,6 +13,8 @@ import org.springframework.cloud.gateway.route.builder.RouteLocatorBuilder;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.http.HttpStatus;
 import reactor.core.publisher.Mono;
 
 /**
@@ -51,6 +53,24 @@ public class RouteConfig {
                 }))
                 .build());
 
+        // Orthanc's answers never reach the browser with its own authentication: a 401/403 (the
+        // gateway's service credentials refused) would otherwise carry WWW-Authenticate and make the
+        // browser prompt staff for the PACS password. It becomes a 502 (the gateway's upstream
+        // failed), and Orthanc's cookies stay with the gateway.
+        GatewayFilter orthancResponses = (exchange, chain) -> {
+            exchange.getResponse().beforeCommit(() -> {
+                HttpHeaders headers = exchange.getResponse().getHeaders();
+                headers.remove(HttpHeaders.WWW_AUTHENTICATE);
+                headers.remove(HttpHeaders.SET_COOKIE);
+                HttpStatusCode status = exchange.getResponse().getStatusCode();
+                if (status != null && (status.value() == 401 || status.value() == 403)) {
+                    exchange.getResponse().setStatusCode(HttpStatus.BAD_GATEWAY);
+                }
+                return Mono.empty();
+            });
+            return chain.filter(exchange);
+        };
+
         return builder.routes()
                 // The OHIF viewer served by Orthanc's plugin: static pages, read-only.
                 .route(ORTHANC_VIEWER_ROUTE_ID, route -> route
@@ -58,13 +78,15 @@ public class RouteConfig {
                                 org.springframework.http.HttpMethod.HEAD)
                         .filters(filters -> filters
                                 .stripPrefix(1)
-                                .filter(orthancCredentials))
+                                .filter(orthancCredentials)
+                                .filter(orthancResponses))
                         .uri(orthanc.uri()))
                 .route(ORTHANC_ROUTE_ID, route -> route
                         .path("/pacs/dicom-web/**")
                         .filters(filters -> filters
                                 .stripPrefix(1)
-                                .filter(orthancCredentials))
+                                .filter(orthancCredentials)
+                                .filter(orthancResponses))
                         .metadata(RESPONSE_TIMEOUT_ATTR, PACS_RESPONSE_TIMEOUT_MILLIS)
                         .uri(orthanc.uri()))
                 .build();

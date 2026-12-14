@@ -122,16 +122,26 @@ class CdssAtSigningIntegrationTest extends IntegrationTestSupport {
                 .andExpect(status().isCreated())).get("encounterId").asText();
     }
 
+    /** A reported renal function test whose CREAT value (a lab_observation row) feeds the renal guard. */
     private void creatinineResult(UUID patientId, UUID encounterId, double value) {
         UUID doctor = doctorIn("GMED");
-        jdbc.sql("""
+        UUID order = jdbc.sql("""
                 INSERT INTO clinical.service_order (encounter_id, patient_id, service_id, order_type, status, ordered_by,
-                                                    completed_at, result_values, reported_by)
-                SELECT :e, :p, id, 'LABORATORY', 'REPORTED', :d, now() - interval '2 days',
-                       CAST(:values AS jsonb), :d FROM billing.service WHERE code = 'LAB-RFT'
-                """).param("e", encounterId).param("p", patientId).param("d", doctor)
-                .param("values", "[{\"code\":\"CREAT\",\"name\":\"Serum creatinine\",\"value\":" + value
-                        + ",\"unit\":\"mg/dL\"}]").update();
+                                                    sample_collected_at)
+                SELECT :e, :p, id, 'LABORATORY', 'SAMPLE_COLLECTED', :d, now() - interval '2 days'
+                FROM billing.service WHERE code = 'LAB-RFT' RETURNING id
+                """).param("e", encounterId).param("p", patientId).param("d", doctor).query(UUID.class).single();
+        jdbc.sql("""
+                INSERT INTO clinical.lab_observation (service_order_id, patient_id, seq, analyte_id, code, name,
+                                                      value_numeric, unit, reported_by)
+                SELECT :o, :p, 1, a.id, 'CREAT', 'Serum creatinine', :v, 'mg/dL', :d
+                FROM clinical.lab_analyte a JOIN billing.service s ON s.id = a.service_id
+                WHERE s.code = 'LAB-RFT' AND a.code = 'CREAT'
+                """).param("o", order).param("p", patientId).param("v", value).param("d", doctor).update();
+        jdbc.sql("""
+                UPDATE clinical.service_order SET status = 'REPORTED', completed_at = now() - interval '2 days',
+                       reported_by = :d WHERE id = :o
+                """).param("d", doctor).param("o", order).update();
     }
 
     private int count(String sql, String encounter) {

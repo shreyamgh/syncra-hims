@@ -343,6 +343,11 @@ class HealthRecordBuilderTest {
         assertThat(potassium.getReferenceRangeFirstRep().getLow().getValue()).isEqualByComparingTo("3.5");
         assertThat(potassium.getReferenceRangeFirstRep().getHigh().getValue()).isEqualByComparingTo("5.1");
         assertThat(byName.get("Sodium").getInterpretationFirstRep().getCodingFirstRep().getCode()).isEqualTo("L");
+        Observation urea = byName.get("Blood urea");
+        assertThat(urea.getReferenceRangeFirstRep().getLow().getValue()).isEqualByComparingTo("15");
+        assertThat(urea.getReferenceRangeFirstRep().getHigh().getValue()).isEqualByComparingTo("40");
+        assertThat(urea.getReferenceRangeFirstRep().getHigh().getCode()).isEqualTo("mg/dL");
+        assertThat(urea.getInterpretationFirstRep().getCodingFirstRep().getCode()).isEqualTo("H");
         assertThat(byName.get("Serum creatinine").getInterpretationFirstRep().getCodingFirstRep().getCode()).isEqualTo("H");
         // A bound written "< 40" is a high limit only; a value as text stays text.
         assertThat(byName.get("eGFR").getReferenceRangeFirstRep().hasLow()).isTrue();
@@ -593,8 +598,9 @@ class HealthRecordBuilderTest {
     static EncounterRecord withRenalPanel(EncounterRecord base) {
         UUID rft = UUID.fromString("00000000-0000-0000-0000-0000000000ad");
         List<EncounterRecord.ResultValue> values = List.of(
-                new EncounterRecord.ResultValue("UREA", "Blood urea", new BigDecimal("68"), null, "mg/dL", "15-40", "H",
-                        "3091-6", "Urea [Mass/volume] in Serum or Plasma"),
+                // Stored with the interval applied to the patient (the printed text alone would not parse).
+                new EncounterRecord.ResultValue("UREA", "Blood urea", new BigDecimal("68"), null, "mg/dL", "Adults 15-40",
+                        "H", "3091-6", "Urea [Mass/volume] in Serum or Plasma", new BigDecimal("15"), new BigDecimal("40")),
                 new EncounterRecord.ResultValue("CREAT", "Serum creatinine", new BigDecimal("2.4"), null, "mg/dL",
                         "0.7-1.3", "H", "2160-0", "Creatinine [Mass/volume] in Serum or Plasma"),
                 new EncounterRecord.ResultValue("SODIUM", "Sodium", new BigDecimal("133"), null, "mmol/L", "135-145", "L",

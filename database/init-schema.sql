@@ -1421,9 +1421,8 @@ CREATE TABLE clinical.service_order (
     ordered_at          timestamptz  NOT NULL DEFAULT now(),
     completed_at        timestamptz,
     cancelled_reason    varchar(300),
+    -- Free-text result (the structured per-parameter values are rows of clinical.lab_observation)
     result_summary      text,
-    -- Structured results: [{code, name, value, unit, referenceRange, flag}], e.g. CREAT for the renal guard
-    result_values       jsonb        CHECK (result_values IS NULL OR jsonb_typeof(result_values) = 'array'),
     sample_collected_at timestamptz,
     reported_by         uuid         REFERENCES core.staff (id),
     version             bigint       NOT NULL DEFAULT 0,
@@ -1510,6 +1509,120 @@ CREATE INDEX critical_result_open_idx ON clinical.critical_result (reported_at) 
 COMMENT ON TABLE clinical.lab_analyte IS
     'Lab test parameters. Seeded intervals are STARTER adult values from general references: the laboratory '
     'must replace them with its own validated, method-specific intervals (NABL / ISO 15189) before go-live.';
+
+-- Each reported value of a laboratory test, one row per parameter: the structured result kept
+-- alongside the order's summary. It records the value (numeric, or text such as a smear finding),
+-- its unit, the reference interval applied to this patient, and the flag with how it was set:
+--   RANGE   computed by the Patient Service from the parameter's interval / critical limits
+--   RAISED  the technician chose a more severe flag than the computed one
+--   MANUAL  no interval applied (a child, a value in another unit, a text value), flag set by hand
+-- Values are recorded once, when the order is reported, and are never edited or deleted.
+CREATE TABLE clinical.lab_observation (
+    id               uuid          PRIMARY KEY DEFAULT gen_random_uuid(),
+    service_order_id uuid          NOT NULL REFERENCES clinical.service_order (id),
+    patient_id       uuid          NOT NULL REFERENCES patient.patient (id),
+    seq              smallint      NOT NULL CHECK (seq BETWEEN 1 AND 200),
+    analyte_id       uuid          REFERENCES clinical.lab_analyte (id),
+    code             varchar(16)   CHECK (code ~ '^[A-Za-z0-9_.-]{1,16}$'),
+    name             varchar(100)  NOT NULL,
+    value_numeric    numeric(14,4),
+    value_text       varchar(500),
+    unit             varchar(20),
+    ref_low          numeric(12,4),
+    ref_high         numeric(12,4),
+    reference_range  varchar(60),
+    flag             char(1)       CHECK (flag IN ('N', 'L', 'H', 'A', 'C')),
+    flag_source      varchar(8)    CHECK (flag_source IN ('RANGE', 'RAISED', 'MANUAL')),
+    observed_at      timestamptz,
+    reported_by      uuid          NOT NULL REFERENCES core.staff (id),
+    reported_at      timestamptz   NOT NULL DEFAULT now(),
+    CONSTRAINT lab_observation_seq_uq UNIQUE (service_order_id, seq),
+    CONSTRAINT lab_observation_has_value CHECK (value_numeric IS NOT NULL OR coalesce(btrim(value_text), '') <> ''),
+    CONSTRAINT lab_observation_flag_source CHECK ((flag IS NULL) = (flag_source IS NULL)),
+    CONSTRAINT lab_observation_ref_order CHECK (ref_low IS NULL OR ref_high IS NULL OR ref_low <= ref_high)
+);
+COMMENT ON TABLE clinical.lab_observation IS
+    'Structured lab results, one row per parameter (code, value, unit, interval applied, flag). Final once reported';
+COMMENT ON COLUMN clinical.lab_observation.observed_at IS 'When the sample was collected (the time the value describes)';
+CREATE INDEX lab_observation_order_idx ON clinical.lab_observation (service_order_id);
+CREATE INDEX lab_observation_patient_code_idx ON clinical.lab_observation (patient_id, code, reported_at DESC);
+
+CREATE FUNCTION clinical.guard_lab_observation() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_order clinical.service_order%ROWTYPE;
+BEGIN
+    IF TG_OP <> 'INSERT' THEN
+        RAISE EXCEPTION 'Reported lab values are final and cannot be changed or removed' USING ERRCODE = 'SYN01';
+    END IF;
+    SELECT * INTO v_order FROM clinical.service_order WHERE id = NEW.service_order_id;
+    IF v_order.order_type <> 'LABORATORY' THEN
+        RAISE EXCEPTION 'Only laboratory orders have per-parameter values' USING ERRCODE = 'SYN04';
+    END IF;
+    IF v_order.patient_id <> NEW.patient_id THEN
+        RAISE EXCEPTION 'The value belongs to the order''s patient' USING ERRCODE = 'SYN04';
+    END IF;
+    IF v_order.status NOT IN ('SAMPLE_COLLECTED', 'IN_PROGRESS') THEN
+        RAISE EXCEPTION 'Order is %: values are recorded once, when its collected sample is reported',
+            lower(v_order.status) USING ERRCODE = 'SYN01';
+    END IF;
+    IF NEW.analyte_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM clinical.lab_analyte AS a WHERE a.id = NEW.analyte_id AND a.service_id = v_order.service_id) THEN
+        RAISE EXCEPTION 'Parameter % is not part of this test', NEW.code USING ERRCODE = 'SYN04';
+    END IF;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER trg_lab_observation_guard
+    BEFORE INSERT OR UPDATE OR DELETE ON clinical.lab_observation
+    FOR EACH ROW EXECUTE FUNCTION clinical.guard_lab_observation();
+
+-- Go-live sign-off of the laboratory's reference intervals and critical limits (NABL / ISO 15189).
+-- The seeded intervals are starter values: before the hospital goes live, the laboratory's
+-- director or quality manager reviews them against the lab's own validated, method-specific
+-- intervals and signs off. A sign-off records who signed, on what authority, and a fingerprint of
+-- every interval and limit at that moment; any later change leaves it on record but no longer
+-- current, so the ranges must be signed off again. Nothing is ever marked reviewed automatically.
+CREATE FUNCTION clinical.lab_range_fingerprint() RETURNS varchar
+LANGUAGE sql STABLE AS $$
+    SELECT md5(COALESCE(string_agg(concat_ws('|', s.code, a.code, a.unit, a.ref_low, a.ref_high, a.ref_low_female,
+                                             a.ref_high_female, a.critical_low, a.critical_high, a.is_active),
+                                   ';' ORDER BY s.code, a.code), ''))
+    FROM clinical.lab_analyte AS a JOIN billing.service AS s ON s.id = a.service_id
+$$;
+COMMENT ON FUNCTION clinical.lab_range_fingerprint() IS
+    'md5 of every lab parameter''s unit, intervals, critical limits and active flag (what a go-live sign-off covers)';
+
+CREATE TABLE clinical.lab_range_signoff (
+    id                    uuid         PRIMARY KEY DEFAULT gen_random_uuid(),
+    fingerprint           varchar(32)  NOT NULL CHECK (fingerprint ~ '^[0-9a-f]{32}$'),
+    parameters            smallint     NOT NULL CHECK (parameters >= 0),
+    signatory_name        varchar(150) NOT NULL CHECK (btrim(signatory_name) <> ''),
+    signatory_designation varchar(100) NOT NULL CHECK (btrim(signatory_designation) <> ''),
+    authority_reference   varchar(200) NOT NULL CHECK (btrim(authority_reference) <> ''),
+    note                  varchar(500),
+    recorded_by           varchar(64)  NOT NULL,
+    recorded_at           timestamptz  NOT NULL DEFAULT now()
+);
+COMMENT ON TABLE clinical.lab_range_signoff IS
+    'Go-live sign-offs of the lab reference intervals: signatory, authority (e.g. SOP / validation report), fingerprint of what was signed';
+
+CREATE FUNCTION clinical.stamp_lab_range_signoff() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    -- A sign-off always describes the intervals in the database at the moment it is recorded.
+    NEW.fingerprint := clinical.lab_range_fingerprint();
+    NEW.parameters := (SELECT count(*) FROM clinical.lab_analyte WHERE is_active);
+    NEW.recorded_at := now();
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER trg_lab_range_signoff_stamp
+    BEFORE INSERT ON clinical.lab_range_signoff
+    FOR EACH ROW EXECUTE FUNCTION clinical.stamp_lab_range_signoff();
+CREATE TRIGGER trg_lab_range_signoff_final
+    BEFORE UPDATE OR DELETE ON clinical.lab_range_signoff
+    FOR EACH ROW EXECUTE FUNCTION core.forbid_change();
 
 
 -- =============================================================================
@@ -2410,6 +2523,19 @@ BEGIN
     RETURN NULL;
 END
 $$;
+
+CREATE FUNCTION audit.log_lab_range_signoff() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO audit.event_log (actor, action, entity_type, entity_id, service, details)
+    VALUES (NEW.recorded_by, 'CREATE', 'lab_range_signoff', NEW.id::text, audit.source_service(),
+            jsonb_build_object('parameters', NEW.parameters, 'fingerprint', NEW.fingerprint));
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER trg_lab_range_signoff_audit
+    AFTER INSERT ON clinical.lab_range_signoff
+    FOR EACH ROW EXECUTE FUNCTION audit.log_lab_range_signoff();
 
 CREATE FUNCTION audit.log_claim() RETURNS trigger
 LANGUAGE plpgsql AS $$

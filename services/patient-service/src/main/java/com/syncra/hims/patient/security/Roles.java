@@ -59,6 +59,12 @@ public final class Roles {
     /** Match a PACS study to its order. */
     public static final String IMAGING_DESK = "hasAnyRole('RADIOGRAPHER','RADIOLOGIST')";
 
+    /** See whether the clinical knowledge the system relies on has been signed off for go-live. */
+    public static final String READINESS_VIEW = "hasAnyRole('ADMINISTRATOR','PHARMACIST','LAB_TECHNICIAN','DOCTOR')";
+
+    /** Record the laboratory director's sign-off of the reference intervals. */
+    public static final String READINESS_SIGN_OFF = "hasRole('ADMINISTRATOR')";
+
     private Roles() {
     }
 }

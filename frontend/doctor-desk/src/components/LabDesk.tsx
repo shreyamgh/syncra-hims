@@ -9,6 +9,7 @@ import {
 } from '../emr/diagnostics';
 import { FLAG_LABEL } from '../emr/workspace';
 import { criticalValuesText } from './CriticalResults';
+import { ReadinessBanner } from './ReadinessBanner';
 import { DeskHeader, type Notice } from './DeskHeader';
 import { ResultTable } from './ResultTable';
 import { Badge, waitedMinutes, when } from './ui';
@@ -109,6 +110,7 @@ export function LabDesk({ session, onDeskChange }: Props) {
   return (
     <div className="flex h-full flex-col">
       <DeskHeader session={session} desk="lab" onDeskChange={onDeskChange} notice={notice} />
+      {canReport && <ReadinessBanner item="labRanges" />}
       <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_minmax(0,30rem)]">
         <section aria-label="Laboratory worklist" className="flex min-h-0 flex-col border-r border-slate-200 bg-white">
           <div className="flex items-center gap-2 border-b border-slate-200 px-2">
@@ -369,7 +371,10 @@ function ResultEntry({ order, onError, onReported, onClose }: EntryProps) {
         </label>
         {problems.length > 0 && <ul role="alert" className="text-[12px] text-red-600">{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
         <div className="flex items-center gap-2">
-          <span className="text-[11px] text-slate-500">Flags are set by the laboratory&apos;s ranges; a hand-chosen flag can only raise one.</span>
+          <span className="text-[11px] text-slate-500">
+            Flags are set by the laboratory&apos;s adult ranges; a hand-chosen flag can only raise one. For a child, or a value
+            measured in another unit than shown, choose the flag by hand: it is stored as entered.
+          </span>
           <button type="button" className="btn-ghost ml-auto" disabled={busy} onClick={onClose}>Cancel</button>
           <button type="button" className="btn-primary" disabled={busy || template === null} onClick={() => void submit()}>Report result</button>
         </div>

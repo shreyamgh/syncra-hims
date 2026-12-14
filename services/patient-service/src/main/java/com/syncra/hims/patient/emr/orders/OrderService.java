@@ -132,13 +132,19 @@ public class OrderService {
                 && !"IN_PROGRESS".equals(order.status())) {
             throw ApiException.conflict("SAMPLE_NOT_COLLECTED", "Record the sample collection before the result");
         }
-        if ((summary == null || summary.isBlank()) && (values == null || values.isEmpty())) {
+        List<ResultValue> measured = values == null ? List.of() : values.stream().filter(ResultValue::hasValue).toList();
+        if ((summary == null || summary.isBlank()) && measured.isEmpty()) {
             throw ApiException.unprocessable("RESULT_REQUIRED", "Enter a result summary or at least one value");
+        }
+        if (!measured.isEmpty() && !"LABORATORY".equals(order.orderType())) {
+            throw ApiException.unprocessable("VALUES_FOR_LAB_ONLY", "Only laboratory results carry per-parameter values");
         }
         Staff reporter = reference.currentStaff().orElseThrow(() -> ApiException.unprocessable("STAFF_RECORD_REQUIRED",
                 "Your login is not linked to a staff record"));
-        List<ResultValue> flagged = flag(order, values == null ? List.of() : values);
-        orders.report(orderId, blankToNull(summary), flagged, reporter.getId(), time.now());
+        List<OrderRepository.Observation> observations = flag(order, measured);
+        List<ResultValue> flagged = observations.stream().map(OrderRepository.Observation::view).toList();
+        orders.report(orderId, order.patientId(), blankToNull(summary), observations, order.sampleCollectedAt(),
+                reporter.getId(), time.now());
         critical.openIfCritical(orderId, order.patientId(), flagged, reporter.getId());
         audit.record(Action.UPDATE, "service_order", orderId, order.patientId(), Map.of("action", "reported",
                 "values", flagged.size(), "critical", flagged.stream().filter(v -> "C".equals(v.flag())).count()));
@@ -179,37 +185,42 @@ public class OrderService {
     /**
      * Flags each value from the test's parameters: the server, not the form, decides L/H/C for a
      * numeric value in the parameter's own unit. Values in another unit, text values and children
-     * keep the flag entered by hand.
+     * keep the flag entered by hand. Each value is returned as it will be stored, with the interval
+     * applied and how its flag was set.
      */
-    private List<ResultValue> flag(Order order, List<ResultValue> values) {
+    private List<OrderRepository.Observation> flag(Order order, List<ResultValue> values) {
         if (values.isEmpty()) {
-            return values;
+            return List.of();
         }
         Map<String, LabRange.Analyte> byCode = new HashMap<>();
         orders.analytes(order.serviceCode()).forEach(a -> byCode.put(a.code(), a));
+        Map<String, UUID> ids = orders.analyteIds(order.serviceCode());
         OrderRepository.PatientFacts patient = orders.patientFacts(order.patientId());
         Integer age = ageYears(patient);
         return values.stream().map(v -> {
             LabRange.Analyte analyte = byCode.get(v.code());
+            String entered = blankToNull(v.flag());
             if (analyte == null) {
-                return v;
+                String name = v.name() == null || v.name().isBlank() ? v.code() : v.name();
+                return new OrderRepository.Observation(ids.get(v.code()), v.code(), name, v.value(), v.text(),
+                        blankToNull(v.unit()), null, null, blankToNull(v.referenceRange()), entered,
+                        entered == null ? null : "MANUAL");
             }
             String unit = v.unit() == null || v.unit().isBlank() ? analyte.unit() : v.unit().trim();
             boolean sameUnit = analyte.unit() == null || analyte.unit().equalsIgnoreCase(unit);
             Optional<LabRange> range = sameUnit ? LabRange.forPatient(analyte, patient.sex(), age)
                     : Optional.empty();
-            String flag = v.flag();
+            String computed = range.isPresent() && v.value() != null ? range.get().flag(v.value()) : null;
+            String flag = computed != null ? LabRange.merge(computed, entered) : entered;
+            String source = flag == null ? null : computed == null ? "MANUAL" : flag.equals(computed) ? "RANGE" : "RAISED";
             String referenceRange = v.referenceRange();
-            if (range.isPresent()) {
-                if (v.value() != null) {
-                    flag = LabRange.merge(range.get().flag(v.value()), v.flag());
-                }
-                if (referenceRange == null || referenceRange.isBlank()) {
-                    referenceRange = range.get().text();
-                }
+            if (range.isPresent() && (referenceRange == null || referenceRange.isBlank())) {
+                referenceRange = range.get().text();
             }
             String name = v.name() == null || v.name().isBlank() ? analyte.name() : v.name();
-            return new ResultValue(v.code(), name, v.value(), v.text(), unit, referenceRange, flag);
+            return new OrderRepository.Observation(ids.get(analyte.code()), v.code(), name, v.value(), v.text(), unit,
+                    range.map(LabRange::low).orElse(null), range.map(LabRange::high).orElse(null),
+                    blankToNull(referenceRange), flag, source);
         }).toList();
     }
 

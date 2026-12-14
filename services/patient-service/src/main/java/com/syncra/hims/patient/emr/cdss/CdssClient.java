@@ -43,6 +43,11 @@ public class CdssClient {
     public record Response(String kbVersion, boolean kbReviewed, List<Alert> alerts, List<String> notChecked) {
     }
 
+    /** The knowledge base the CDSS runs on, and whether the hospital has reviewed it. */
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
+    public record Knowledge(String version, boolean reviewed, String reviewNote, int interactions, int generics) {
+    }
+
     private final RestClient http;
 
     public CdssClient(CdssProperties properties, RestClient.Builder builder) {
@@ -55,6 +60,10 @@ public class CdssClient {
             configured = configured.baseUrl(properties.url().toString());
         }
         this.http = configured.build();
+    }
+
+    public Knowledge knowledge() {
+        return http.get().uri("/api/v1/ai/cdss/knowledge").retrieve().body(Knowledge.class);
     }
 
     public Response check(Request request) {

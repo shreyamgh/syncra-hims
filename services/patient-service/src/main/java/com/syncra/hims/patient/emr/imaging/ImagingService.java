@@ -78,7 +78,7 @@ public class ImagingService {
         studies.reported(studyId, status, note, radiologist.getId(), now);
         String summary = impression != null && !impression.isBlank() ? impression.trim()
                 : content.trim().length() <= 500 ? content.trim() : content.trim().substring(0, 497) + "...";
-        orders.report(study.orderId(), summary, null, radiologist.getId(), now);
+        orders.report(study.orderId(), study.patientId(), summary, java.util.List.of(), null, radiologist.getId(), now);
         audit.record(Action.UPDATE, "imaging_study", studyId, study.patientId(), Map.of("action", "reported",
                 "status", status));
         return studies.find(studyId).orElseThrow();

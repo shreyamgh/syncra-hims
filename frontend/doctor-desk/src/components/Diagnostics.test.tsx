@@ -146,6 +146,8 @@ describe('Laboratory desk', () => {
     await user.click(within(row).getByRole('button', { name: 'Enter result' }));
 
     const values = await screen.findByRole('table', { name: 'Result values' });
+    // Ranges are adult ones: the form says when a flag has to be chosen by hand.
+    expect(screen.getByText(/For a child, or a value measured in another unit than shown, choose the flag by hand/)).toBeInTheDocument();
     await user.type(within(values).getByRole('textbox', { name: 'Blood urea result' }), '38{Enter}');
     // Enter moves to the next value.
     expect(within(values).getByRole('textbox', { name: 'Serum creatinine result' })).toHaveFocus();
@@ -183,6 +185,7 @@ describe('Laboratory desk', () => {
     expect(sent('POST', '/api/v1/emr/critical-results/crit-a/communicate')[0]!.body)
       .toEqual({ communicatedTo: 'Anil Mehta', method: 'PHONE', readBack: true });
     expect(await screen.findByText('Every critical result has been called to the treating team.')).toBeInTheDocument();
+    expect(calls.some((c) => c.url === '/api/v1/emr/readiness')).toBe(true);
   });
 
   it('lets a nurse collect samples but not report them', async () => {
@@ -197,6 +200,8 @@ describe('Laboratory desk', () => {
     await user.click(screen.getByRole('tab', { name: /To report/ }));
     expect(screen.getByRole('table', { name: 'To report' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Enter result' })).not.toBeInTheDocument();
+    // The reference-range sign-off reminder is for those who report; nurses don't ask for it.
+    expect(calls.some((c) => c.url === '/api/v1/emr/readiness')).toBe(false);
   });
 });
 

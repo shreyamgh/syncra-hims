@@ -54,6 +54,9 @@ DECLARE
     v_store    uuid;
     v_drug     uuid;
     v_ward_gm  uuid;
+    v_lab_ord  uuid;
+    v_xr_ord   uuid;
+    v_fp       text;
     v_ward_gf  uuid;
     v_bed_gf   uuid;
     v_indent   pharmacy.ward_indent%ROWTYPE;
@@ -818,6 +821,110 @@ BEGIN
         RAISE EXCEPTION 'FAIL: the renal function test has no CREAT (mg/dL) parameter for the renal guard';
     END IF;
     RAISE NOTICE 'PASS  the renal function test reports CREAT in mg/dL (read by the CDSS renal guard)';
+
+    ---------------------------------------------------------------- structured lab values
+    INSERT INTO clinical.service_order (encounter_id, patient_id, service_id, order_type, status, ordered_by, sample_collected_at)
+    SELECT v_e1, v_p1.id, id, 'LABORATORY', 'SAMPLE_COLLECTED', v_doctor, now() FROM billing.service WHERE code = 'LAB-RFT'
+    RETURNING id INTO v_lab_ord;
+    INSERT INTO clinical.service_order (encounter_id, patient_id, service_id, order_type, status, ordered_by)
+    SELECT v_e1, v_p1.id, id, 'RADIOLOGY', 'ORDERED', v_doctor FROM billing.service WHERE code = 'RAD-XCH'
+    RETURNING id INTO v_xr_ord;
+    INSERT INTO clinical.lab_observation (service_order_id, patient_id, seq, analyte_id, code, name, value_numeric, unit,
+                                          ref_low, ref_high, reference_range, flag, flag_source, observed_at, reported_by)
+    SELECT v_lab_ord, v_p1.id, 1, a.id, a.code, a.name, 2.4, a.unit, a.ref_low, a.ref_high, a.ref_low || '-' || a.ref_high, 'H', 'RANGE', now(), v_doctor
+    FROM clinical.lab_analyte a JOIN billing.service s ON s.id = a.service_id WHERE s.code = 'LAB-RFT' AND a.code = 'CREAT'
+    RETURNING id INTO v_tmp;
+    BEGIN
+        INSERT INTO clinical.lab_observation (service_order_id, patient_id, seq, code, name, unit, observed_at, reported_by)
+        VALUES (v_lab_ord, v_p1.id, 2, 'UREA', 'Blood urea', 'mg/dL', now(), v_doctor);
+        RAISE EXCEPTION 'FAIL: lab observation without a value';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    BEGIN
+        INSERT INTO clinical.lab_observation (service_order_id, patient_id, seq, code, name, value_numeric, flag, observed_at, reported_by)
+        VALUES (v_lab_ord, v_p1.id, 2, 'UREA', 'Blood urea', 68, 'H', now(), v_doctor);
+        RAISE EXCEPTION 'FAIL: lab flag without its source';
+    EXCEPTION WHEN check_violation THEN
+        RAISE NOTICE 'PASS  a lab observation carries a value, and a flag says where it came from';
+    END;
+    BEGIN
+        INSERT INTO clinical.lab_observation (service_order_id, patient_id, seq, code, name, value_numeric, observed_at, reported_by)
+        VALUES (v_xr_ord, v_p1.id, 1, 'CREAT', 'Creatinine', 1, now(), v_doctor);
+        RAISE EXCEPTION 'FAIL: lab value on a radiology order';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    BEGIN
+        INSERT INTO clinical.lab_observation (service_order_id, patient_id, seq, code, name, value_numeric, observed_at, reported_by)
+        VALUES (v_lab_ord, v_p2.id, 2, 'UREA', 'Blood urea', 30, now(), v_doctor);
+        RAISE EXCEPTION 'FAIL: lab value filed under another patient';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        NULL;
+    END;
+    BEGIN
+        INSERT INTO clinical.lab_observation (service_order_id, patient_id, seq, analyte_id, code, name, value_numeric, observed_at, reported_by)
+        SELECT v_lab_ord, v_p1.id, 2, a.id, a.code, a.name, 12, now(), v_doctor
+        FROM clinical.lab_analyte a JOIN billing.service s ON s.id = a.service_id WHERE s.code = 'LAB-CBC' LIMIT 1;
+        RAISE EXCEPTION 'FAIL: a parameter of another test accepted';
+    EXCEPTION WHEN SQLSTATE 'SYN04' THEN
+        RAISE NOTICE 'PASS  lab values belong to a lab order, its patient and its test''s parameters';
+    END;
+    UPDATE clinical.service_order SET status = 'REPORTED', completed_at = now() WHERE id = v_lab_ord;
+    BEGIN
+        UPDATE clinical.lab_observation SET value_numeric = 1.1 WHERE id = v_tmp;
+        RAISE EXCEPTION 'FAIL: reported lab value changed';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        NULL;
+    END;
+    BEGIN
+        DELETE FROM clinical.lab_observation WHERE id = v_tmp;
+        RAISE EXCEPTION 'FAIL: reported lab value deleted';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        NULL;
+    END;
+    BEGIN
+        INSERT INTO clinical.lab_observation (service_order_id, patient_id, seq, code, name, value_numeric, observed_at, reported_by)
+        VALUES (v_lab_ord, v_p1.id, 3, 'EXTRA', 'Added later', 5, now(), v_doctor);
+        RAISE EXCEPTION 'FAIL: value added to a reported order';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        RAISE NOTICE 'PASS  reported lab values are final: no change, removal or late addition';
+    END;
+
+    ---------------------------------------------------------------- reference-range sign-off
+    SELECT count(*) INTO v_count FROM audit.event_log WHERE entity_type = 'lab_range_signoff';
+    INSERT INTO clinical.lab_range_signoff (fingerprint, parameters, signatory_name, signatory_designation, authority_reference, recorded_by)
+    VALUES ('00000000000000000000000000000000', 0, 'Dr Smoke', 'Laboratory Director', 'SOP-SMOKE', 'smoke')
+    RETURNING id INTO v_tmp;
+    SELECT fingerprint INTO v_fp FROM clinical.lab_range_signoff WHERE id = v_tmp;
+    ASSERT v_fp = clinical.lab_range_fingerprint(), 'sign-off not stamped with the current ranges';
+    ASSERT (SELECT parameters FROM clinical.lab_range_signoff WHERE id = v_tmp)
+           = (SELECT count(*) FROM clinical.lab_analyte WHERE is_active), 'sign-off parameter count not stamped';
+    ASSERT (SELECT count(*) FROM audit.event_log WHERE entity_type = 'lab_range_signoff') = v_count + 1, 'sign-off not audited';
+    RAISE NOTICE 'PASS  a reference-range sign-off is stamped by the database with the ranges it covers, and audited';
+    UPDATE clinical.lab_analyte SET critical_high = critical_high + 0.1
+    WHERE code = 'POTASSIUM' AND service_id = (SELECT id FROM billing.service WHERE code = 'LAB-RFT');
+    ASSERT clinical.lab_range_fingerprint() <> v_fp, 'a changed critical limit kept the old fingerprint';
+    RAISE NOTICE 'PASS  changing a range or critical limit invalidates the sign-off';
+    BEGIN
+        UPDATE clinical.lab_range_signoff SET signatory_name = 'Someone else' WHERE id = v_tmp;
+        RAISE EXCEPTION 'FAIL: sign-off changed';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        NULL;
+    END;
+    BEGIN
+        DELETE FROM clinical.lab_range_signoff WHERE id = v_tmp;
+        RAISE EXCEPTION 'FAIL: sign-off deleted';
+    EXCEPTION WHEN SQLSTATE 'SYN01' THEN
+        NULL;
+    END;
+    BEGIN
+        INSERT INTO clinical.lab_range_signoff (fingerprint, parameters, signatory_name, signatory_designation, authority_reference, recorded_by)
+        VALUES ('00000000000000000000000000000000', 0, ' ', 'Laboratory Director', 'SOP-SMOKE', 'smoke');
+        RAISE EXCEPTION 'FAIL: sign-off without a signatory';
+    EXCEPTION WHEN check_violation THEN
+        RAISE NOTICE 'PASS  sign-offs name their signatory and cannot be changed or removed';
+    END;
 
     ---------------------------------------------------------------- immunizations
     BEGIN

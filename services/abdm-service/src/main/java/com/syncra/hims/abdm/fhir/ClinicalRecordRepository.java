@@ -244,26 +244,32 @@ public class ClinicalRecordRepository {
                 .list();
     }
 
-    /** Reported values of the encounter's orders, in report order, with each parameter's LOINC code. */
+    /**
+     * Reported values of the encounter's lab orders (rows of {@code clinical.lab_observation}), in
+     * report order, with each parameter's LOINC code and the interval applied to this patient.
+     */
     private Map<UUID, List<ResultValue>> resultValues(UUID encounterId) {
         Map<UUID, List<ResultValue>> byOrder = new LinkedHashMap<>();
         jdbc.sql("""
-                SELECT o.id AS order_id, v.value ->> 'code' AS code, v.value ->> 'name' AS name,
-                       CASE WHEN jsonb_typeof(v.value -> 'value') = 'number' THEN (v.value ->> 'value')::numeric END AS amount,
-                       v.value ->> 'text' AS text, v.value ->> 'unit' AS unit, v.value ->> 'referenceRange' AS reference_range,
-                       v.value ->> 'flag' AS flag, a.loinc_code, a.loinc_display
-                FROM clinical.service_order o
-                CROSS JOIN LATERAL jsonb_array_elements(o.result_values) WITH ORDINALITY AS v (value, ord)
-                LEFT JOIN clinical.lab_analyte a ON a.service_id = o.service_id AND a.code = v.value ->> 'code'
-                WHERE o.encounter_id = :id AND o.status IN ('REPORTED', 'COMPLETED') AND o.result_values IS NOT NULL
-                ORDER BY o.id, v.ord
+                SELECT lo.service_order_id AS order_id, lo.code, lo.name, trim_scale(lo.value_numeric) AS amount,
+                       lo.value_text AS text, lo.unit, lo.reference_range, lo.flag,
+                       trim_scale(lo.ref_low) AS ref_low, trim_scale(lo.ref_high) AS ref_high,
+                       COALESCE(a.loinc_code, ac.loinc_code) AS loinc_code,
+                       COALESCE(a.loinc_display, ac.loinc_display) AS loinc_display
+                FROM clinical.lab_observation lo
+                JOIN clinical.service_order o ON o.id = lo.service_order_id
+                LEFT JOIN clinical.lab_analyte a ON a.id = lo.analyte_id
+                LEFT JOIN clinical.lab_analyte ac ON lo.analyte_id IS NULL AND ac.service_id = o.service_id AND ac.code = lo.code
+                WHERE o.encounter_id = :id AND o.status IN ('REPORTED', 'COMPLETED')
+                ORDER BY lo.service_order_id, lo.seq
                 """)
                 .param("id", encounterId)
                 .query((rs, n) -> {
                     byOrder.computeIfAbsent(rs.getObject("order_id", UUID.class), k -> new ArrayList<>())
                             .add(new ResultValue(rs.getString("code"), rs.getString("name"), rs.getBigDecimal("amount"),
                                     rs.getString("text"), rs.getString("unit"), rs.getString("reference_range"),
-                                    rs.getString("flag"), rs.getString("loinc_code"), rs.getString("loinc_display")));
+                                    rs.getString("flag"), rs.getString("loinc_code"), rs.getString("loinc_display"),
+                                    rs.getBigDecimal("ref_low"), rs.getBigDecimal("ref_high")));
                     return null;
                 })
                 .list();

@@ -362,18 +362,33 @@ class HipMilestoneTwoTest extends AbdmTestSupport {
     void labValuesAndPharmacyBillsAreReadIntoTheirRecords() throws Exception {
         UUID patient = patient("Ramesh", "M", 1975);
         UUID encounter = opdConsultation(patient, VISIT);
+        // The CBC is reported as the Patient Service stores it: one lab_observation row per parameter,
+        // recorded while the sample is collected, then the order is closed.
         jdbc.sql("""
-                UPDATE clinical.service_order SET status = 'REPORTED', sample_collected_at = :sample, completed_at = :done,
-                       result_summary = 'Severe thrombocytopenia',
-                       result_values = CAST(:values AS jsonb)
+                UPDATE clinical.service_order SET status = 'SAMPLE_COLLECTED', sample_collected_at = :sample
                 WHERE encounter_id = :e AND order_type = 'LABORATORY'
-                """).param("sample", utc(VISIT.plusSeconds(900))).param("done", utc(VISIT.plusSeconds(4000)))
-                .param("values", """
-                        [{"code":"HB","name":"Haemoglobin","value":13.2,"text":null,"unit":"g/dL","referenceRange":"13-17","flag":"N"},
-                         {"code":"PLT","name":"Platelet count","value":18,"text":null,"unit":"10^3/uL","referenceRange":"150-410","flag":"C"},
-                         {"code":"SMEAR","name":"Peripheral smear","value":null,"text":"Giant platelets seen","unit":null,"referenceRange":null,"flag":null}]
-                        """)
-                .param("e", encounter).update();
+                """).param("sample", utc(VISIT.plusSeconds(900))).param("e", encounter).update();
+        jdbc.sql("""
+                INSERT INTO clinical.lab_observation (service_order_id, patient_id, seq, analyte_id, code, name,
+                                                      value_numeric, value_text, unit, ref_low, ref_high, reference_range,
+                                                      flag, flag_source, observed_at, reported_by)
+                SELECT o.id, o.patient_id, v.seq::smallint, a.id, v.code, v.name, v.amount, v.text, v.unit, v.low, v.high,
+                       v.range, v.flag, v.source, o.sample_collected_at, :doctor
+                FROM clinical.service_order o
+                CROSS JOIN (VALUES
+                    (1, 'HB', 'Haemoglobin', 13.2::numeric, NULL::text, 'g/dL', 13::numeric, 17::numeric, '13-17', 'N', 'RANGE'),
+                    -- A printed range the text parser cannot read: the stored interval is what travels.
+                    (2, 'PLT', 'Platelet count', 18, NULL, '10^3/uL', 150, 410, 'Adults 150-410', 'C', 'RANGE'),
+                    (3, 'SMEAR', 'Peripheral smear', NULL, 'Giant platelets seen', NULL, NULL, NULL, NULL, NULL, NULL))
+                    AS v (seq, code, name, amount, text, unit, low, high, range, flag, source)
+                LEFT JOIN clinical.lab_analyte a ON a.service_id = o.service_id AND a.code = v.code
+                WHERE o.encounter_id = :e AND o.order_type = 'LABORATORY'
+                """).param("doctor", doctor()).param("e", encounter).update();
+        jdbc.sql("""
+                UPDATE clinical.service_order SET status = 'REPORTED', completed_at = :done,
+                       result_summary = 'Severe thrombocytopenia'
+                WHERE encounter_id = :e AND order_type = 'LABORATORY'
+                """).param("done", utc(VISIT.plusSeconds(4000))).param("e", encounter).update();
 
         // Taxim-O sold at the counter from a batch, then billed (DRAFT -> FINAL issues the number).
         String batchNumber = "TX" + java.util.concurrent.ThreadLocalRandom.current().nextInt(100_000, 999_999);
@@ -417,6 +432,11 @@ class HipMilestoneTwoTest extends AbdmTestSupport {
         assertThat(platelets.getCode().getCodingFirstRep().getCode()).as("LOINC from the test template").isEqualTo("777-3");
         assertThat(platelets.getValueQuantity().getCode()).isEqualTo("10*3/uL");
         assertThat(platelets.getInterpretationFirstRep().getCodingFirstRep().getCode()).isEqualTo("LL");
+        assertThat(platelets.getReferenceRangeFirstRep().getLow().getValue()).isEqualByComparingTo("150");
+        assertThat(platelets.getReferenceRangeFirstRep().getHigh().getValue()).isEqualByComparingTo("410");
+        assertThat(platelets.getReferenceRangeFirstRep().getLow().getCode()).isEqualTo("10*3/uL");
+        assertThat(values.get(0).getCode().getCoding()).extracting(org.hl7.fhir.r4.model.Coding::getSystem)
+                .contains("http://loinc.org");
         assertThat(values.get(2).getValueStringType().getValue()).isEqualTo("Giant platelets seen");
         org.hl7.fhir.r4.model.DiagnosticReport cbc = report.getEntry().stream().map(Bundle.BundleEntryComponent::getResource)
                 .filter(org.hl7.fhir.r4.model.DiagnosticReport.class::isInstance)

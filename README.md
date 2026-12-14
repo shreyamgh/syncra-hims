@@ -134,8 +134,19 @@ The lab test parameters (`clinical.lab_analyte`) come with **starter adult refer
 ranges and critical limits**. These are typical published values, not this laboratory's.
 The laboratory must replace them with its own validated, method-specific ranges
 (NABL / ISO 15189) before go-live, the same caution as the drug-safety knowledge base.
+The laboratory director's sign-off is recorded in `clinical.lab_range_signoff`
+(append-only, audited). The database stamps each sign-off with a fingerprint of every
+active range and critical limit, so changing any of them re-opens the sign-off (see
+**Go-live readiness**).
 
-`make test-db` runs 77 checks of these rules as the application's database user
+Reported lab values are rows of `clinical.lab_observation`, one per parameter: the
+value (numeric or text), unit, the interval applied to this patient, the flag and where
+it came from (`RANGE` computed by the server, `RAISED` by the technician above the
+computed one, `MANUAL` where no range applies). A trigger accepts them only for a lab
+order whose sample is collected, for that order's patient and test, and never changes
+or removes them once written.
+
+`make test-db` runs 83 checks of these rules as the application's database user
 and rolls everything back afterwards.
 
 ### How initialisation runs
@@ -175,7 +186,10 @@ PostgreSQL is configured with `log_parameter_max_length=0` so that bound values
   `/ws/**` accepts `?access_token=`. The gateway strips that parameter before
   proxying, so the token never reaches upstream logs. This was checked end to end.
 - **PACS.** `/pacs/dicom-web/**` is JWT-protected. The gateway replaces the caller's
-  token with Orthanc service credentials, so Orthanc's HTTP API is never exposed.
+  token with Orthanc service credentials, so Orthanc's HTTP API is never exposed. The
+  browser's cookies are not forwarded, Orthanc's `WWW-Authenticate` and `Set-Cookie`
+  never reach the browser, and an Orthanc 401/403 (its credentials refused) becomes a
+  502, so staff are never prompted for the PACS password.
 - **Rate limiting.** Redis token bucket, 25 req/s with a burst of 50 per user. It
   fails open if Redis is down. The PACS route isn't rate-limited because viewers
   fetch frames in bursts.
@@ -399,7 +413,13 @@ Laboratory too, where they collect samples, and switch between desks in the head
   entered by hand. Adult ranges don't apply to children, and the form says so.
 - Reporting a critical value asks for confirmation, naming the value and the ordering
   doctor, and the confirmation reminds the technician to inform that doctor.
-- Creatinine is reported as `CREAT` in mg/dL, so it feeds the drug-safety renal check.
+- Creatinine is reported as `CREAT` in mg/dL, so it feeds the drug-safety renal check
+  (read from the stored observations; µmol/L is converted).
+- Each value is stored as its own observation (`clinical.lab_observation`) with the
+  interval applied, alongside the free-text summary. The ABDM record sends one coded
+  FHIR Observation per value.
+- Until the laboratory director signs off the reference ranges, the desk shows a
+  reminder that the computed flags rest on starter ranges.
 
 **Imaging** (RIS worklist):
 
@@ -548,6 +568,26 @@ Staff sign in with a username and password on the web app; the IAM Service
   administrator cannot disable their own account or remove their own administrator role.
 - `SYNCRA_IAM_DEVELOPMENT_SIGN_IN=true` (set only in `docker-compose.override.yml`) adds a
   "development sign-in with a token" link to the sign-in page.
+
+### Go-live readiness
+
+The Administration desk's **Go-live readiness** tab (`GET /api/v1/emr/readiness`, also
+readable by pharmacists, lab technicians and doctors) says whether the clinical knowledge
+the system relies on has been signed off. Nothing is ever marked reviewed by the software.
+
+1. **Drug-safety knowledge base** (CDSS): read from the AI service. It counts as reviewed
+   only when the file in use says `"reviewed": true`. The pharmacist and the drug &
+   therapeutics committee review `knowledge.json`, set the flag and version, and mount it
+   with `SYNCRA_AI_CDSS_KNOWLEDGE_PATH`. If the AI service can't be reached, the item shows
+   "cannot be checked" and go-live is not ready.
+2. **Laboratory reference intervals and critical limits** (NABL / ISO 15189): an
+   administrator records the laboratory director's sign-off (signatory, designation, the
+   verification report or SOP it rests on, and an attestation that every interval was
+   reviewed). It shows "changed since sign-off" as soon as any range or critical limit
+   changes.
+
+The Pharmacy desk shows a reminder while the knowledge base is not reviewed, and the
+Laboratory while the ranges are not signed off.
 
 ## Front office
 
@@ -771,7 +811,8 @@ implementation guide that ABDM uses (`https://nrces.in/ndhm/fhir/r4`).
     AllergyIntolerance, investigation orders (ServiceRequest) and results (DiagnosticReport).
   - **Diagnostic Report record** (`DiagnosticReport`): one DiagnosticReport per finished
     investigation, grouped into lab and imaging sections.
-    - Lab results carry the result summary.
+    - Lab results carry the result summary and one Observation per reported value (LOINC,
+      UCUM, the reference interval applied to the patient, the interpretation flag).
     - Radiology results carry the ImagingStudy (DICOM Study Instance UID, accession number,
       modality, series and image counts), the reporting radiologist and the signed report
       text. Images stay in the PACS.
@@ -866,14 +907,14 @@ the `hiStatus` values an HIU reports (`OK` / `ERRORED` here).
 
 ```bash
 make test           # all of the below except test-db (about 15 minutes)
-make test-gateway   # 17 tests: auth, audience/expiry/signature, CB fallback, CORS, request id, dictation roles, routes, sign-in, PACS viewer cookie, ABDM callbacks and data push
-make test-patient   # 63 tests: domain rules, lab range flagging + API/EMR tests (registration and ETag edits, diagnoses, notes, orders, server-side result flags, critical-result call log, vaccinations, PACS index, CDSS at signing, MAR, structured discharge summary, bed released before discharge) against a real Postgres 16
+make test-gateway   # 19 tests: auth, audience/expiry/signature, CB fallback, CORS, request id, dictation roles, routes, sign-in, PACS viewer cookie, PACS proxy against a stand-in Orthanc (service credentials only, no cookie forwarded, no credential prompt), ABDM callbacks and data push
+make test-patient   # 64 tests: domain rules, lab range flagging + API/EMR tests (registration and ETag edits, diagnoses, notes, orders, server-side result flags stored per value and final, critical-result call log, vaccinations, PACS index, CDSS at signing, MAR, structured discharge summary, bed released before discharge, go-live readiness and range sign-off) against a real Postgres 16
 make test-iam       # 6 tests: password rules, sign-in, lockout, refresh rotation and reuse, administration
 make test-pharmacy  # 7 tests: goods receipt rules, FEFO requisition and dispensing, never expired stock, Schedule X, write-off, H1 register, ward indents (FEFO issue, shortage, decline, audit)
 make test-billing   # 20 tests: bed-day census, package coverage, rounding, amount in words; OPD/IPD/payment/print API tests; OPD slip preview; packages (inclusions, allowances, split bed-days, discounts); PM-JAY claim lifecycle and payer/patient split; package and payer masters; pharmacy GST invoice at MRP
-make test-abdm      # 64 tests: Fidelius vs reference vectors, FHIR validation of all eight record types, coded lab values, structured discharge summary, insured IPD invoice (payer, split, package inclusions; audited export), ABHA OTP and Aadhaar enrolment, Scan & Share, HIP- and patient-initiated linking, consent, encrypted transfer, HIU consent and data push, callback auth
+make test-abdm      # 64 tests: Fidelius vs reference vectors, FHIR validation of all eight record types, coded lab values (one Observation per stored value, its interval), structured discharge summary, insured IPD invoice (payer, split, package inclusions; audited export), ABHA OTP and Aadhaar enrolment, Scan & Share, HIP- and patient-initiated linking, consent, encrypted transfer, HIU consent and data push, callback auth
 make test-ai        # 66 tests: extraction (incl. diagnoses, ICD-10), CDSS rules, pause segmentation, dictation protocol, health
-make test-web       # 141 tests: Doctor Desk flows, billing counter (OPD preview and slip, packages, advances, payer share, claim settlement, discounts, voids, cancellation refused, cards never Aadhaar, package master), nursing station (ward board, housekeeping, admit, transfer errors, vitals, MAR, discharge summary, death, indents), orders/notes/allergies/vaccinations, records from other hospitals, lab and imaging desks, critical calls, front office (search, duplicates side by side, ETag edits, ABHA OTP and Aadhaar enrolment, Scan & Share, OPD queue), waiting-area display, administration, pharmacy (incl. issuing ward indents), sign-in; + production build
+make test-web       # 150 tests: Doctor Desk flows, billing counter (OPD preview and slip, packages, advances, payer share, claim settlement, discounts, voids, cancellation refused, cards never Aadhaar, package master), nursing station (ward board, housekeeping, admit, transfer errors, vitals, MAR, discharge summary, death, indents), orders/notes/allergies/vaccinations (given here, from the card, not given, expired vial, entered in error), go-live readiness and sign-off, records from other hospitals, lab and imaging desks, critical calls, front office (search, duplicates side by side, ETag edits, ABHA OTP and Aadhaar enrolment, Scan & Share, OPD queue), waiting-area display, administration, pharmacy (incl. issuing ward indents), sign-in; + production build
 make test-db        # 77 schema checks as the app role (postgres must be running; rolled back)
 ```
 
@@ -884,7 +925,10 @@ make test-db        # 77 schema checks as the app role (postgres must be running
   (`make down`, `docker volume rm syncra-hims_pgdata`, `make up`, `make seed-dev`,
   `make seed-demo`) or upgraded by hand with the equivalent `ALTER`s. The nursing
   station's changes are in `database/upgrades/2026-12-ipd-nursing-station.sql` and the
-  packages, payers and claims in `database/upgrades/2026-12-billing-packages-claims.sql`;
+  packages, payers and claims in `database/upgrades/2026-12-billing-packages-claims.sql`,
+  and the per-value lab observations and range sign-off in
+  `database/upgrades/2026-12-lab-observations-signoff.sql` (it moves stored values out of
+  the old `result_values` column, then drops it);
   run each once, in that order, as the schema owner (instructions in the files). Adopt Flyway (or
   similar) before go-live so a hospital's data is upgraded in place.
 - **Spring Boot 3.2.12** is used as specified. The 3.2 line no longer gets

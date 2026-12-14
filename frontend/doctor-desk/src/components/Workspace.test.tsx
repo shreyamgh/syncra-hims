@@ -420,6 +420,60 @@ describe('Vaccinations', () => {
     await waitFor(() => expect(sentTo('POST', '/api/v1/emr/encounters/enc-0/immunizations/imm-0/entered-in-error')).toHaveLength(1));
     expect(sentTo('POST', '/api/v1/emr/encounters/enc-0/immunizations/imm-0/entered-in-error')[0]!.body).toEqual({ reason: 'Wrong patient card' });
   });
+
+  it("transcribes a dose from the patient's card with its source, without a batch", async () => {
+    const user = userEvent.setup();
+    await openPatient(user);
+    await user.click(screen.getByRole('tab', { name: /Vaccinations/ }));
+    const form = await screen.findByRole('form', { name: 'Record a vaccination' });
+    await user.click(within(form).getByRole('radio', { name: "From the patient's card" }));
+    // A transcribed dose asks where it was given and when, not for a vial.
+    expect(within(form).queryByRole('textbox', { name: 'Batch (lot) number' })).not.toBeInTheDocument();
+    await user.selectOptions(within(form).getByRole('combobox', { name: 'Vaccine' }), 'PENTA');
+    await user.click(within(form).getByRole('button', { name: 'Record vaccination' }));
+    expect(within(form).getByRole('alert')).toHaveTextContent('Enter the date on the card');
+    expect(within(form).getByRole('alert')).toHaveTextContent('Say where the record comes from');
+
+    await user.type(within(form).getByLabelText('Date on the card'), '2026-09-01');
+    await user.type(within(form).getByRole('textbox', { name: 'Source' }), 'MCP card');
+    await user.click(within(form).getByRole('button', { name: 'Record vaccination' }));
+    await waitFor(() => expect(sentTo('POST', '/api/v1/emr/encounters/enc-1/immunizations')).toHaveLength(1));
+    expect(sentTo('POST', '/api/v1/emr/encounters/enc-1/immunizations')[0]!.body).toEqual({
+      vaccineCode: 'PENTA', status: 'COMPLETED', doseNumber: 1, primarySource: false, reportOrigin: 'MCP card',
+      administeredAt: '2026-09-01T06:30:00.000Z',
+    });
+  });
+
+  it('records a dose not given with its reason', async () => {
+    const user = userEvent.setup();
+    await openPatient(user);
+    await user.click(screen.getByRole('tab', { name: /Vaccinations/ }));
+    const form = await screen.findByRole('form', { name: 'Record a vaccination' });
+    await user.click(within(form).getByRole('radio', { name: 'Not given' }));
+    await user.selectOptions(within(form).getByRole('combobox', { name: 'Vaccine' }), 'PENTA');
+    await user.click(within(form).getByRole('button', { name: 'Record vaccination' }));
+    expect(within(form).getByRole('alert')).toHaveTextContent('Give the reason it was not given');
+
+    await user.type(within(form).getByRole('textbox', { name: 'Reason not given' }), 'Febrile today');
+    await user.click(within(form).getByRole('button', { name: 'Record vaccination' }));
+    await waitFor(() => expect(sentTo('POST', '/api/v1/emr/encounters/enc-1/immunizations')).toHaveLength(1));
+    expect(sentTo('POST', '/api/v1/emr/encounters/enc-1/immunizations')[0]!.body).toEqual({
+      vaccineCode: 'PENTA', status: 'NOT_DONE', notDoneReason: 'Febrile today', doseNumber: 1, primarySource: true,
+    });
+  });
+
+  it('refuses a vial past its expiry', async () => {
+    const user = userEvent.setup();
+    await openPatient(user);
+    await user.click(screen.getByRole('tab', { name: /Vaccinations/ }));
+    const form = await screen.findByRole('form', { name: 'Record a vaccination' });
+    await user.selectOptions(within(form).getByRole('combobox', { name: 'Vaccine' }), 'PENTA');
+    await user.type(within(form).getByRole('textbox', { name: 'Batch (lot) number' }), 'PV-2001');
+    await user.type(within(form).getByLabelText('Vial expiry'), '2020-01-31');
+    await user.click(within(form).getByRole('button', { name: 'Record vaccination' }));
+    expect(within(form).getByRole('alert')).toHaveTextContent('The vial expired on 2020-01-31: it must not be given');
+    expect(sentTo('POST', '/api/v1/emr/encounters/enc-1/immunizations')).toHaveLength(0);
+  });
 });
 
 describe('Critical results', () => {

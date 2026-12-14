@@ -1,6 +1,7 @@
 package com.syncra.hims.patient;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -94,7 +95,8 @@ class OrdersAndImagingIntegrationTest extends IntegrationTestSupport {
                 Map.of("code", "CREAT", "name", "Serum creatinine", "value", 1.2),
                 // Entered as normal; the server makes it critical.
                 Map.of("code", "POTASSIUM", "name", "Potassium", "value", 6.5, "flag", "N"),
-                Map.of("code", "SODIUM", "name", "Sodium", "value", 140),
+                // Normal by the range, but the technician judges it abnormal: kept, as raised.
+                Map.of("code", "SODIUM", "name", "Sodium", "value", 140, "flag", "A"),
                 // A different unit: the mg/dL range cannot judge it, so the hand-entered flag stands.
                 Map.of("code", "UREA", "name", "Blood urea", "value", 9.1, "unit", "mmol/L", "flag", "H"))), LAB)
                 .andExpect(status().isOk()));
@@ -103,9 +105,33 @@ class OrdersAndImagingIntegrationTest extends IntegrationTestSupport {
         assertThat(values.get(0).path("referenceRange").asText()).isEqualTo("0.6-1.1");
         assertThat(values.get(0).path("unit").asText()).isEqualTo("mg/dL");
         assertThat(values.get(1).path("flag").asText()).isEqualTo("C");
-        assertThat(values.get(2).path("flag").asText()).isEqualTo("N");
+        assertThat(values.get(2).path("flag").asText()).isEqualTo("A");
         assertThat(values.get(3).path("flag").asText()).isEqualTo("H");
         assertThat(values.get(3).has("referenceRange")).isFalse();
+
+        // Stored as one structured observation per parameter: the interval applied to this patient,
+        // how the flag was set, the parameter itself, and the time the sample was taken.
+        UUID orderId = UUID.fromString(order.substring(order.lastIndexOf('/') + 1));
+        assertThat(jdbc.sql("""
+                SELECT string_agg(concat_ws(':', seq, code, flag, flag_source, coalesce(trim_scale(ref_low)::text, '-'),
+                                            coalesce(trim_scale(ref_high)::text, '-')), ',' ORDER BY seq)
+                FROM clinical.lab_observation WHERE service_order_id = :o
+                """).param("o", orderId).query(String.class).single())
+                .isEqualTo("1:CREAT:H:RANGE:0.6:1.1,2:POTASSIUM:C:RANGE:3.5:5.1,3:SODIUM:A:RAISED:135:145,4:UREA:H:MANUAL:-:-");
+        assertThat(jdbc.sql("""
+                SELECT count(*) FROM clinical.lab_observation lo JOIN clinical.service_order o ON o.id = lo.service_order_id
+                WHERE lo.service_order_id = :o AND lo.analyte_id IS NOT NULL AND lo.observed_at = o.sample_collected_at
+                  AND lo.patient_id = o.patient_id
+                """).param("o", orderId).query(Integer.class).single()).isEqualTo(4);
+        // A reported value is final: never edited, never removed, never added to.
+        assertThatThrownBy(() -> jdbc.sql("UPDATE clinical.lab_observation SET flag = 'N' WHERE service_order_id = :o")
+                .param("o", orderId).update()).hasMessageContaining("final");
+        assertThatThrownBy(() -> jdbc.sql("DELETE FROM clinical.lab_observation WHERE service_order_id = :o")
+                .param("o", orderId).update()).hasMessageContaining("final");
+        assertThatThrownBy(() -> jdbc.sql("""
+                INSERT INTO clinical.lab_observation (service_order_id, patient_id, seq, code, name, value_numeric, reported_by)
+                SELECT id, patient_id, 9, 'CREAT', 'Serum creatinine', 1.0, reported_by FROM clinical.service_order WHERE id = :o
+                """).param("o", orderId).update()).hasMessageContaining("reported");
 
         // Recently reported orders, filtered by activity time.
         perform(get("/api/v1/emr/worklist").param("type", "LABORATORY").param("status", "REPORTED")

@@ -31,6 +31,7 @@ public final class FakeUpstreams {
     private final List<JsonNode> cdssRequests = new CopyOnWriteArrayList<>();
     private volatile List<Map<String, Object>> cdssAlerts = List.of();
     private volatile boolean cdssDown;
+    private volatile boolean kbReviewed;
 
     public FakeUpstreams() {
         try {
@@ -55,6 +56,11 @@ public final class FakeUpstreams {
 
     public void cdssDown(boolean down) {
         cdssDown = down;
+    }
+
+    /** Whether the knowledge base the fake CDSS reports has been reviewed by the hospital. */
+    public void kbReviewed(boolean reviewed) {
+        kbReviewed = reviewed;
     }
 
     public JsonNode lastCdssRequest() {
@@ -94,6 +100,16 @@ public final class FakeUpstreams {
         String path = exchange.getRequestURI().getPath();
         byte[] raw = exchange.getRequestBody().readAllBytes();
         try {
+            if (path.equals("/api/v1/ai/cdss/knowledge")) {
+                if (cdssDown) {
+                    respond(exchange, 503, Map.of("detail", "down"));
+                    return;
+                }
+                respond(exchange, 200, Map.of("version", kbReviewed ? "hospital-2027.1" : "test-kb-1", "reviewed", kbReviewed,
+                        "review_note", kbReviewed ? "Reviewed by the D&T committee" : "Starter rule set: not reviewed",
+                        "references", Map.of(), "interactions", 42, "generics", 120));
+                return;
+            }
             if (path.equals("/api/v1/ai/cdss/check")) {
                 // Like the real AI service (uvicorn/h11): a request that asks to upgrade to cleartext
                 // HTTP/2 arrives without its body, which FastAPI rejects as 422 "body: Field required".
